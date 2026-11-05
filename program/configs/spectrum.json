@@ -1,0 +1,9 @@
+{
+  "Kind": "fft",
+  "Channel": 0,
+  "ReferenceChannel": 1,
+  "FftSize": 4096,
+  "StartSeconds": 0,
+  "EndSeconds": 10,
+  "VirtualChannels": []
+}

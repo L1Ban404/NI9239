@@ -1,0 +1,43 @@
+{
+  "Kind": "lockin",
+  "Coupling": "dc",
+  "MeasurementChannels": [
+    {
+      "Channel": 0,
+      "Enabled": true,
+      "ReferenceMode": "external",
+      "ReferenceChannel": 1,
+      "Frequency": 1000,
+      "Tau": 0,
+      "SearchFraction": 0.1
+    },
+    {
+      "Channel": 1,
+      "Enabled": true,
+      "ReferenceMode": "external",
+      "ReferenceChannel": 0,
+      "Frequency": 1000,
+      "Tau": 0,
+      "SearchFraction": 0.1
+    },
+    {
+      "Channel": 2,
+      "Enabled": true,
+      "ReferenceMode": "external",
+      "ReferenceChannel": 1,
+      "Frequency": 1000,
+      "Tau": 0,
+      "SearchFraction": 0.1
+    },
+    {
+      "Channel": 3,
+      "Enabled": true,
+      "ReferenceMode": "external",
+      "ReferenceChannel": 1,
+      "Frequency": 1000,
+      "Tau": 0,
+      "SearchFraction": 0.1
+    }
+  ],
+  "VirtualChannels": []
+}

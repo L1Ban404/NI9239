@@ -1,0 +1,58 @@
+{
+  "Kind": "data",
+  "Coupling": "dc",
+  "StartSeconds": 0,
+  "EndSeconds": 0,
+  "MaxAnalysisSeconds": 0,
+  "ChannelSettings": [
+    {
+      "Channel": 0,
+      "Enabled": true,
+      "Filter": "none",
+      "Cutoff": 1000,
+      "HighCutoff": 5000,
+      "NotchQ": 30,
+      "FftSize": 4096,
+      "Coupling": "dc",
+      "FrequencyMinimum": 1,
+      "FrequencyMaximum": 100
+    },
+    {
+      "Channel": 1,
+      "Enabled": true,
+      "Filter": "none",
+      "Cutoff": 1000,
+      "HighCutoff": 5000,
+      "NotchQ": 30,
+      "FftSize": 4096,
+      "Coupling": "dc",
+      "FrequencyMinimum": 1,
+      "FrequencyMaximum": 100
+    },
+    {
+      "Channel": 2,
+      "Enabled": true,
+      "Filter": "none",
+      "Cutoff": 1000,
+      "HighCutoff": 5000,
+      "NotchQ": 30,
+      "FftSize": 4096,
+      "Coupling": "dc",
+      "FrequencyMinimum": 1,
+      "FrequencyMaximum": 100
+    },
+    {
+      "Channel": 3,
+      "Enabled": true,
+      "Filter": "none",
+      "Cutoff": 1000,
+      "HighCutoff": 5000,
+      "NotchQ": 30,
+      "FftSize": 4096,
+      "Coupling": "dc",
+      "FrequencyMinimum": 1,
+      "FrequencyMaximum": 100
+    }
+  ],
+  "VirtualChannels": []
+}

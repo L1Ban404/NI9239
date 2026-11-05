@@ -1,0 +1,10 @@
+{
+  "Kind": "stats",
+  "Channel": 0,
+  "ReferenceChannel": 1,
+  "Filter": "none",
+  "StartSeconds": 0,
+  "EndSeconds": 0,
+  "MaxAnalysisSeconds": 0,
+  "VirtualChannels": []
+}

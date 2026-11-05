@@ -1,0 +1,39 @@
+{
+  "Kind": "lockin",
+  "Coupling": "dc",
+  "MeasurementChannels": [
+    {
+      "Channel": 0,
+      "Enabled": true,
+      "ReferenceMode": "internal",
+      "Frequency": 1000,
+      "ReferencePhaseDegrees": 0,
+      "Tau": 0
+    },
+    {
+      "Channel": 1,
+      "Enabled": true,
+      "ReferenceMode": "internal",
+      "Frequency": 1000,
+      "ReferencePhaseDegrees": 0,
+      "Tau": 0
+    },
+    {
+      "Channel": 2,
+      "Enabled": true,
+      "ReferenceMode": "internal",
+      "Frequency": 1000,
+      "ReferencePhaseDegrees": 0,
+      "Tau": 0
+    },
+    {
+      "Channel": 3,
+      "Enabled": true,
+      "ReferenceMode": "internal",
+      "Frequency": 1000,
+      "ReferencePhaseDegrees": 0,
+      "Tau": 0
+    }
+  ],
+  "VirtualChannels": []
+}

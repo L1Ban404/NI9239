@@ -1,0 +1,54 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and verify portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./program/package-release.ps1
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne ('v' + $version)) { throw 'Tag does not match VERSION.' }
+          & ./artifacts/build-$version/NI9239.Cli.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'CLI help failed.' }
+      - name: Publish version when it has not been released
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $tag = 'v' + $version
+          $release = & gh release view $tag --repo $env:GH_REPO --json url 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; published assets are left unchanged."
+            exit 0
+          }
+          $notes = Join-Path 'docs/releases' ($tag + '.md')
+          if (!(Test-Path -LiteralPath $notes)) { throw 'Versioned release notes are missing.' }
+          $assets = @((Join-Path artifacts ('NI9239-' + $tag + '-win-x64.zip')), 'artifacts/release-manifest.json', 'artifacts/SHA256SUMS.txt')
+          & gh release create $tag @assets --repo $env:GH_REPO --target $env:GITHUB_SHA --title ("NI9239 $tag") --notes-file $notes --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }

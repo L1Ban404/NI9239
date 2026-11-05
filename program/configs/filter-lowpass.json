@@ -1,0 +1,10 @@
+{
+  "Kind": "filter",
+  "Channel": 0,
+  "ReferenceChannel": 1,
+  "Filter": "lowpass",
+  "Cutoff": 2000,
+  "StartSeconds": 0,
+  "EndSeconds": 0,
+  "VirtualChannels": []
+}

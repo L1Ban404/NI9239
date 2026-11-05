@@ -1,0 +1,34 @@
+# Local hardware data and downloaded proprietary NI packages
+/driver/installers/
+/driver/packages/
+/driver/logs/
+/driver/manifest.json
+/driver/Packages.official.txt
+/driver/本机安装状态.md
+/program/data/
+
+# Generated binaries and release assets belong on GitHub Releases
+/program/*.exe
+/program/*.dll
+/program/*.pdb
+/program/*.zip
+/program/release-manifest.json
+/artifacts/
+/obj/
+/bin/
+
+# Obsolete generated illustration (editable diagrams live in Markdown)
+/docs/figures/
+
+# Editors, local settings and credentials
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.partial
+.env
+.env.*
+!.env.example
+Thumbs.db
+Desktop.ini
