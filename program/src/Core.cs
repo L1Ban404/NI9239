@@ -59,10 +59,13 @@ namespace Ni9239
         public string Directory = "", Mode = "short", Source = "", State = "recording";
         public string Format = "csv", Device = "", Product = "", Serial = "";
         public string StartedUtc = "", EndedUtc = "", Error = "", SourceDirectory = "";
+        // Acquisition bounds are independent of later processing/export completion times.
+        public string AcquisitionStartedUtc = "", AcquisitionEndedUtc = "";
         public double Rate, RateRequested;
         public long SampleCount, FirstSampleIndex, SegmentBytes = 1073741824;
         public string[] DataFiles = new string[0];
         public string[] ChannelNames = new string[] { "ai0", "ai1", "ai2", "ai3" };
+        public ChannelDescriptor[] ChannelDescriptions = new ChannelDescriptor[0];
         public bool[] EnabledChannels = new bool[] { true, true, true, true };
         public VirtualChannelDefinition[] VirtualChannels = new VirtualChannelDefinition[0];
         public string[] Warnings = new string[0];
@@ -245,6 +248,7 @@ namespace Ni9239
                     writerThread.Start();
                     long target = CheckedSampleCount(options.Seconds, session.Rate);
                     int blockSize = Math.Max(128, Math.Min(BlockScans, (int)Math.Ceiling(session.Rate * 0.05)));
+                    session.AcquisitionStartedUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
                     Native.Check(Native.DAQmxStartTask(task), warnings);
                     clock.Restart();
                     double nextProgress = 0;
@@ -277,12 +281,15 @@ namespace Ni9239
                             nextProgress = clock.Elapsed.TotalSeconds + 0.1;
                         }
                     }
+                    session.AcquisitionEndedUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
                     captureCompleted = true;
                 }
                 catch (OperationCanceledException) { session.State = "cancelled"; }
                 catch (Exception ex) { failure = ex; session.State = "failed"; session.Error = ex.Message; }
                 finally
                 {
+                    if (session.AcquisitionStartedUtc.Length > 0 && session.AcquisitionEndedUtc.Length == 0)
+                        session.AcquisitionEndedUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
                     if (task != IntPtr.Zero)
                     {
                         try { Native.DAQmxStopTask(task); } catch { }
@@ -516,11 +523,26 @@ namespace Ni9239
         public static void CopyProcessingMetadata(SessionInfo source, SessionInfo destination)
         {
             if (source == null || destination == null) throw new ArgumentNullException("source/destination");
+            CopyAcquisitionMetadata(source, destination);
             destination.ProcessingApplied = source.ProcessingApplied;
             destination.ProcessingConfiguration = source.ProcessingConfiguration ?? "";
             destination.DataBasis = source.DataBasis ?? (source.ProcessingApplied ? "processed voltage" : "measured voltage");
             destination.InputClippedSamples = source.InputClippedSamples == null ? new long[ChannelCount(source)] : (long[])source.InputClippedSamples.Clone();
             destination.VirtualChannels = VirtualChannelProgram.CopyDefinitions(source.VirtualChannels);
+            ChannelMetadata.Copy(source, destination);
+        }
+        public static void CopyAcquisitionMetadata(SessionInfo source, SessionInfo destination)
+        {
+            if (source == null || destination == null) throw new ArgumentNullException("source/destination");
+            destination.AcquisitionStartedUtc = source.AcquisitionStartedUtc ?? "";
+            destination.AcquisitionEndedUtc = source.AcquisitionEndedUtc ?? "";
+            // Only old measured sessions may use their own bounds. An old processed
+            // session's EndedUtc can be a save/export time, so never infer from it.
+            if (!source.ProcessingApplied && String.Equals(source.Source, "hardware", StringComparison.OrdinalIgnoreCase))
+            {
+                if (destination.AcquisitionStartedUtc.Length == 0) destination.AcquisitionStartedUtc = source.StartedUtc ?? "";
+                if (destination.AcquisitionEndedUtc.Length == 0) destination.AcquisitionEndedUtc = source.EndedUtc ?? "";
+            }
         }
         public static bool[] NormalizeEnabledChannels(bool[] enabled)
         {
@@ -608,6 +630,7 @@ namespace Ni9239
 
         internal static void Save(SessionInfo session)
         {
+            ChannelMetadata.Normalize(session);
             string path = Path.Combine(session.Directory, "session.json");
             string temp = path + ".tmp";
             File.WriteAllText(temp, Json().Serialize(session), new UTF8Encoding(false));
@@ -636,6 +659,8 @@ namespace Ni9239
             session.Directory = directory;
             if (!Finite(session.RateRequested) || session.RateRequested <= 0) session.RateRequested = session.Rate;
             int channelCount = ChannelCount(session);
+            try { ChannelMetadata.Normalize(session); }
+            catch (ArgumentException error) { throw new InvalidDataException("通道别名或单位元数据无效。", error); }
             session.VirtualChannels = VirtualChannelProgram.CopyDefinitions(session.VirtualChannels);
             if (session.VirtualChannels.Length != channelCount - 4) throw new InvalidDataException("函数定义数量与会话通道数量不一致。");
             for (int c = 0; c < channelCount; c++)

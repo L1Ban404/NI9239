@@ -178,7 +178,9 @@ namespace Ni9239
                 { "mode", session == null ? "configuration" : session.Mode }, { "dataSession", null }, { "rawSession", null },
                 { "sourceState", session == null ? null : session.State }, { "sourceError", session == null ? null : session.Error },
                 { "sourceRecovered", session != null && session.Recovered }, { "dataFormat", session == null ? null : format },
-                { "dataBasis", session == null ? null : session.DataBasis }, { "processingApplied", session != null && session.ProcessingApplied }
+                { "dataBasis", session == null ? null : session.DataBasis }, { "processingApplied", session != null && session.ProcessingApplied },
+                { "channelDescriptions", session == null ? null : ChannelMetadata.Snapshot(session) },
+                { "numericBasis", ChannelMetadata.NumericBasis }, { "legacyVoltageFieldPolicy", ChannelMetadata.LegacyVoltageFieldPolicy }
             };
             var state = new SaveProgress(progress, session == null ? 0 : session.Rate);
             try
@@ -213,16 +215,19 @@ namespace Ni9239
                 var analysisFiles = new Dictionary<string, string[]>();
                 var figureFiles = new Dictionary<string, string>();
                 // Long sessions save only the common processed voltage stream, without measurement analysis.
-                if (session != null && session.Mode == "short")
+                bool hasSampling = session != null && session.Mode == "short";
+                bool hasCoupling = results != null && results.ContainsKey("coupling") && results["coupling"] != null;
+                if (hasSampling || hasCoupling)
                 {
                     if (results != null) foreach (KeyValuePair<string, AnalysisResult> pair in results)
                     {
                         cancel.ThrowIfCancellationRequested();
                         if (pair.Value == null) continue;
                         string key = SafeKey(pair.Key);
+                        if (!hasSampling && key != "coupling") continue;
                         AnalysisOptions options = null;
                         if (configurations != null) configurations.TryGetValue(pair.Key, out options);
-                        analysisFiles[key] = SaveAnalysis(pair.Value, key, options, saved, directory, cancel, state);
+                        analysisFiles[key] = SaveAnalysis(pair.Value, key, options, key == "coupling" ? null : saved, directory, cancel, state);
                         analysisStatus[key] = "computed";
                     }
                     if (attachments != null && attachments.Count > 0)
@@ -232,6 +237,7 @@ namespace Ni9239
                         {
                             cancel.ThrowIfCancellationRequested();
                             string name = SafeFileName(pair.Key);
+                            if (!hasSampling && name != "coupling.png") continue;
                             if (!String.Equals(Path.GetExtension(name), ".png", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("曲线附件必须为 PNG。");
                             CopyFile(pair.Value, Path.Combine(figures, name), cancel, state);
                             figureFiles[name] = "figures/" + name;
@@ -358,7 +364,7 @@ namespace Ni9239
                 { "kind", result.Kind }, { "summary", result.Summary }, { "options", options },
                 { "createdUtc", DateTime.UtcNow.ToString("o", Inv) }
             };
-            envelope["sourceSession"] = raw.Directory;
+            envelope["sourceSession"] = raw == null ? null : raw.Directory;
             envelope["outputFiles"] = absolute.ToArray();
             envelope["savedUtc"] = DateTime.UtcNow.ToString("o", Inv);
             if (result.Series != null)

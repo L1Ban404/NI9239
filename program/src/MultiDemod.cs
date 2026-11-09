@@ -57,7 +57,8 @@ namespace Ni9239
                 AnalysisSeries series = result.Series[i];
                 series.Channel = channel; series.Domain = "time";
                 series.Quantity = i < quantities.Length ? quantities[i] : "";
-                series.Name = SessionIO.ChannelLabel(session, channel) + " · " + series.Name;
+                ChannelMetadata.TagSeries(series, session, channel);
+                series.Name = ChannelMetadata.Name(session, channel) + " · " + series.Name;
             }
         }
 
@@ -78,6 +79,7 @@ namespace Ni9239
                     { "captured", SessionIO.IsChannelEnabled(session, c) }, { "valid", false }, { "processingSucceeded", false },
                     { "count", 0L }, { "sampleCount", 0L }, { "validRows", 0L }, { "invalidRows", 0L }
                 };
+                ChannelMetadata.Tag(row, session, c);
                 if (!SessionIO.IsChannelEnabled(session, c))
                 {
                     row["status"] = "disabled_not_acquired"; rows.Add(row); continue;

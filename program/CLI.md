@@ -47,6 +47,8 @@ $session = Join-Path $record.session.Directory 'session.json'
 
 ChannelSettings 按 Channel 索引设置每路处理。物理 ai0～ai3 索引为 0～3，f1、f2……索引为 4、5……。VirtualChannels 按定义顺序保存 Name、Expression、Enabled；只能引用有效物理输入及更早的有效函数，不允许循环或向前引用。
 
+每路还可配置 Alias、Unit，分别用于别名和单位。默认别名为 ai0、f1 等稳定编号，Unit=1 表示无量纲；显式空字符串恢复默认，旧配置省略这两个字段时，已处理会话保留其已有元数据。别名允许重复，函数引用和 CSV 标识仍用稳定编号。单位仅作为数值描述，不进行缩放、校准或函数量纲推导；下例显式填写 V 是标注现有数值，并不执行单位换算。
+
 ~~~json
 {
   "Kind": "data",
@@ -55,9 +57,9 @@ ChannelSettings 按 Channel 索引设置每路处理。物理 ai0～ai3 索引�
     {"Name": "f2", "Expression": "(f1 + ai2) / 2", "Enabled": true}
   ],
   "ChannelSettings": [
-    {"Channel": 0, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 1, "Enabled": true, "Coupling": "ac", "Filter": "lowpass", "Cutoff": 1000, "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 4, "Enabled": true, "Coupling": "ac", "Filter": "notch", "Cutoff": 50, "NotchQ": 30, "FftSize": 8192, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 0, "Alias": "输入 A", "Unit": "V", "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 1, "Alias": "输入 B", "Unit": "V", "Enabled": true, "Coupling": "ac", "Filter": "lowpass", "Cutoff": 1000, "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 4, "Alias": "差分", "Unit": "V", "Enabled": true, "Coupling": "ac", "Filter": "notch", "Cutoff": 50, "NotchQ": 30, "FftSize": 8192, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
     {"Channel": 5, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100}
   ]
 }
@@ -112,12 +114,13 @@ acquire 默认已生成处理后的正式会话。需要添加函数、去直流
 |---|---|
 | Kind | data / stats / filter / fft / lockin / iq |
 | VirtualChannels | f1 起按序定义 Name、Expression、Enabled |
-| ChannelSettings | 每路 Enabled、Coupling、Filter、Cutoff、HighCutoff、NotchQ、FftSize、FrequencyMinimum、FrequencyMaximum |
+| ChannelSettings | 每路 Alias、Unit、Enabled、Coupling、Filter、Cutoff、HighCutoff、NotchQ、FftSize、FrequencyMinimum、FrequencyMaximum |
+| Alias, Unit | 默认稳定编号及 1（无量纲）；只标注数值，不换算单位 |
 | MeasurementChannels | 锁相/IQ 每路独立启用和参数 |
 | Filter | none / lowpass / highpass / bandpass / notch |
 | Cutoff, HighCutoff, NotchQ | 默认 1000 Hz、5000 Hz、30 |
 | FftSize | 默认 4096，2 次幂，受选段样本数约束 |
-| FrequencyMinimum, FrequencyMaximum | 默认 1、100 Hz，只控制 GUI 频域视图 |
+| FrequencyMinimum, FrequencyMaximum | 默认 1、100 Hz；主峰频率搜索目标频段及 GUI 频谱初始横轴，PSD 仍完整导出 |
 | StartSeconds, EndSeconds | 处理后输入的选段，EndSeconds=0 至末尾 |
 | MaxPlotPoints | 默认 4000，限制图形点数 |
 | MaxAnalysisSeconds | 0 不额外限制分析时长 |
@@ -131,13 +134,23 @@ MeasurementChannels 非空时按每路独立配置计算；未提供时兼容顶
 
 关闭采集、函数无效或 Enabled=false 的通道不生成对应测量 CSV。summary.channels 报告各路状态，结果以 aiN_lockin.csv、fN_lockin.csv 或对应 _iq.csv 命名，analysis.json 索引全部输出。
 
-锁相内部参考不占额外输入；外部参考为另一有效通道，采用该通道预处理后的电压。X/Y/R 单位为 Vrms，phase 为度。IQ 的 I/Q 和包络为峰值电压，包络/√2 为载波等效 Vrms。IQ 自身的低通由 IqBandwidthHz 控制，各路可有不同输出率；下游应按 valid/reason 筛选有效结果。
+锁相内部参考不占额外输入；外部参考为另一有效通道，采用该通道预处理后的信号。X/Y 是有符号有效值标度分量，R=sqrt(X²+Y²) 是目标频率分量等效有效值，phase 为度。IQ 的 I/Q 是峰值标度分量，envelope=sqrt(I²+Q²) 采用峰值标度，amplitude_Vrms=envelope/√2 为目标载波等效有效值；这些量均沿用待测通道单位，它们不表示任意调制信号的全带宽 RMS。IQ 自身的低通由 IqBandwidthHz 控制，各路可有不同输出率；下游应按 valid/reason 筛选有效结果。
 
-GUI 锁相图显示当前配置通道的 X/Y 或 R/phase，IQ 图显示 I/Q 或 envelope/phase；相位在右轴。图形选择不会影响其他已启用通道的计算与 CSV。
+RMeanVrms 与 meanEnvelopeVpeak 分别是有效输出 R 与包络的算术平均；meanAmplitudeVrms=meanEnvelopeVpeak/√2，不是模长平方均值开方，也不是正交分量先平均再取模。对匹配的稳定纯正弦，峰值 A、峰峰值 2A、RMS A/√2；归一化及所有既有 CSV/JSON 数值字段保持兼容。
+
+各通道摘要新增 alias、unit、unitLabel、numericBasis、legacyVoltageFieldPolicy。meanV、RMeanVrms、meanEnvelopeVpeak、amplitude_Vrms 及 _V 等名称是兼容键，实际单位以元数据为准，不再能由字段名推断为伏特。SessionInfo.ChannelDescriptions 保存 Channel、Alias、Unit，GUI workspace.json 也保存 channelDescriptions；默认无量纲也不会把硬件电压数值归一化。
+
+data/stats 统计 CSV 末尾追加 alias、unit；数据分析及独立 FFT 的谱 CSV 末尾追加 alias、unit、psd_unit。锁相/IQ CSV 末尾追加 alias、unit、amplitude_convention；锁相标度值为 rms_scaled_components_and_equivalent_R，IQ 标度值为 I_Q_envelope_peak_scaled_amplitude_Vrms_equivalent_RMS。既有数值列位置及数值不变，含逗号或引号的文本按 CSV 规则转义。
+
+GUI 锁相图显示当前配置通道的 X/Y 或“锁相 R（等效有效值）/相位”，IQ 图显示 I/Q 或“IQ 包络（峰值标度）/相位”；相位在右轴。图形选择不会影响其他已启用通道的计算与 CSV。
 
 ## 分辨率与导出
 
+频谱导出为功率谱密度 PSD。若通道单位为 U，线性 PSD 单位为 U²/Hz，复合单位加括号，例如 (m/s)²/Hz；图中 dB 相对 1 U²/Hz，默认无量纲时为 1/Hz。只有通道单位设为 V 时才标为 V²/Hz；PSD 不是峰值/有效值频谱，也不等于未给定阻抗的 W/Hz，单个谱峰高度不能直接视为信号峰值或有效值。
+
 PSD 分辨率 Δf=实际 Fs/N。GUI 目标分辨率失焦后量化并同步 FFT 点数；CLI 直接配置 FftSize，摘要报告实际 fftSize、resolutionHz 和 segments。可用 N 为 64～1,048,576 中不超过选段样本数的 2 次幂，不补零伪造更高观测分辨率。频域横轴范围不裁剪 PSD 导出。
+
+数据分析统计及 GUI 耦合图频率维共用目标频段内 PSD 主峰：FrequencyMinimum/Maximum 含边界，但始终排除 DC；返回最高 PSD 的真实 FFT bin，不插值。summary.channels 和 summary.couplingMetrics 提供 frequencyHz（peakFrequencyHz 为同值兼容键）、frequencyValid、frequencyReason、frequencyStatus、frequencyMinimumHz、frequencyMaximumHz。statistics.csv 对应新增 frequency_Hz、frequency_valid、frequency_reason、frequency_status、frequency_min_Hz、frequency_max_Hz。无实际频点、记录不足、无完整 Welch 段、常量或没有正有限 PSD 能量时，频率为 null/空值并给出无效原因，其他时域统计仍可有效；不能将无效频率当成 0 Hz。
 
 ~~~powershell
 .\NI9239.Cli.exe export --input .\data\实际会话目录 --format csv --out .\exports
@@ -147,4 +160,4 @@ PSD 分辨率 Δf=实际 Fs/N。GUI 目标分辨率失焦后量化并同步 FFT 
 
 export 对尚未处理的输入先共用处理，再转换或选段。已处理输入不接受第二份 --config/--coupling，转换保留全部已有物理/虚拟列及处理元数据。源文件不改写，样本编号和实际采样率保留。完整二进制格式详见 [技术说明](../docs/技术说明.md)。
 
-GUI 导出的 MeasurementChannels 中 DisplayMode 为 quadrature（同相/正交）或 polar（幅度/相位），按通道保存。它只控制图形显示，CLI 始终输出完整 I/Q 或 X/Y、幅度和相位数据。
+GUI 导出的 MeasurementChannels 中 DisplayMode 为 quadrature（同相/正交）或 polar（锁相 R/相位或 IQ 包络/相位），按通道保存。它只控制图形显示，CLI 始终输出完整 I/Q 或 X/Y、各自峰值/有效值标度的包络或 R 及相位数据。

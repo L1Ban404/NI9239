@@ -17,13 +17,14 @@ $runtimeFiles = @($runtimeNames | ForEach-Object {
     [ordered]@{ file = ('program/' + $_); bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
 $sourceCommit = 'uncommitted'
+$sourceDirty = $true
 if (Get-Command git -ErrorAction SilentlyContinue) {
     try {
         $candidateCommit = & git -C $projectRoot rev-parse --verify HEAD 2>$null
-        if ($LASTEXITCODE -eq 0) { $sourceCommit = $candidateCommit }
+        if ($LASTEXITCODE -eq 0) { $sourceCommit = $candidateCommit; $sourceDirty = @(& git -C $projectRoot status --porcelain --untracked-files=normal).Count -gt 0 }
     } catch { $sourceCommit = 'uncommitted' }
 }
-$manifest = [ordered]@{ schemaVersion=1; version=$version; builtUtc=[DateTime]::UtcNow.ToString('o'); sourceCommit=$sourceCommit; platform='Windows x64'; runtime='.NET Framework 4.8+'; hardware='NI 9239 with NI-DAQmx'; files=$runtimeFiles }
+$manifest = [ordered]@{ schemaVersion=1; version=$version; builtUtc=[DateTime]::UtcNow.ToString('o'); sourceCommit=$sourceCommit; sourceDirty=$sourceDirty; platform='Windows x64'; runtime='.NET Framework 4.8+'; hardware='NI 9239 with NI-DAQmx'; files=$runtimeFiles }
 $manifestPath = Join-Path $output 'release-manifest.json'
 [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 

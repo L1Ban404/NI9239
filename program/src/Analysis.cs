@@ -16,6 +16,9 @@ namespace Ni9239
         public VirtualChannelDefinition[] VirtualChannels = new VirtualChannelDefinition[0];
         public ChannelProcessingOptions[] ChannelSettings;
         public MeasurementChannelOptions[] MeasurementChannels;
+        // Scalar/PSD summaries required by the coupling page, independent of data-page display.
+        public int[] MetricChannels = new int[0];
+        public CouplingOptions CouplingGraph;
         public int Channel = 0;
         public int ReferenceChannel = 1;
         public string ReferenceMode = "internal";
@@ -43,6 +46,7 @@ namespace Ni9239
         public string Domain = "";
         public int Channel = -1;
         public string Quantity = "";
+        public string Alias = "", Unit = "1";
         public string XLabel;
         public string YLabel;
         public double[] X;
@@ -64,6 +68,7 @@ namespace Ni9239
         public static AnalysisResult Run(SessionInfo session, AnalysisOptions options, string outDir, CancellationToken cancel)
         {
             if (session == null || options == null) throw new ArgumentNullException("session/options");
+            if (session.ProcessingApplied) ChannelMetadata.Apply(session, options.ChannelSettings); else ChannelMetadata.Normalize(session);
             if (!String.Equals(session.Mode, "short", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("分析仅适用于 short 短时会话；long 模式只记录和保存采样数据。");
             if (!(session.Rate > 0) || !Finite(session.Rate)) throw new ArgumentException("会话实际采样率无效。");
@@ -112,6 +117,15 @@ namespace Ni9239
             else if (kind == "iq") result = RunIq(session, options, outDir, first, last, dcOffsets, cancel);
             else result = RunStatistics(session, options, outDir, first, last, dcOffsets, cancel);
             if (!multiple && (kind == "lockin" || kind == "iq")) TagMeasurementSeries(result, kind, session, options.Channel);
+            foreach (AnalysisSeries series in result.Series) if (series.Channel >= 0 && series.Channel < SessionIO.ChannelCount(session))
+            {
+                ChannelMetadata.TagSeries(series, session, series.Channel);
+                if (series.Domain == "frequency") series.YLabel = ChannelMetadata.PsdLabel(series.Unit);
+                else if (series.Quantity == "phase") series.YLabel = "相位 / °";
+                else if (kind == "lockin") series.YLabel = "有效值 / " + ChannelMetadata.UnitText(series.Unit);
+                else if (kind == "iq") series.YLabel = "峰值 / " + ChannelMetadata.UnitText(series.Unit);
+                else series.YLabel = "信号 / " + ChannelMetadata.UnitText(series.Unit);
+            }
             cancel.ThrowIfCancellationRequested();
             Dictionary<string, object> resultSummary = result.Summary as Dictionary<string, object>;
             if (resultSummary != null)
@@ -126,6 +140,9 @@ namespace Ni9239
                 resultSummary["inputBasis"] = session.DataBasis;
                 resultSummary["processingApplied"] = session.ProcessingApplied;
                 resultSummary["processingConfiguration"] = session.ProcessingConfiguration;
+                resultSummary["channelDescriptions"] = ChannelMetadata.Snapshot(session);
+                resultSummary["numericBasis"] = ChannelMetadata.NumericBasis;
+                resultSummary["legacyVoltageFieldPolicy"] = ChannelMetadata.LegacyVoltageFieldPolicy;
                 resultSummary["inputClippedSamples"] = session.InputClippedSamples;
                 resultSummary["enabledChannels"] = EnabledMask(session);
                 if (!multiple && (kind == "lockin" || kind == "iq"))
@@ -198,6 +215,8 @@ namespace Ni9239
                 { "actualSampleRateHz", s.Rate }, { "firstSampleIndex", first }, { "sampleCount", count },
                 { "startSeconds", first / s.Rate }, { "endSecondsExclusive", (first + count) / s.Rate },
                 { "channelNames", Enumerable.Range(0, SessionIO.ChannelCount(s)).Select(c => SessionIO.ChannelLabel(s, c)).ToArray() },
+                { "channelDescriptions", ChannelMetadata.Snapshot(s) },
+                { "numericBasis", ChannelMetadata.NumericBasis }, { "legacyVoltageFieldPolicy", ChannelMetadata.LegacyVoltageFieldPolicy },
                 { "timeBasis", "sample_index / actual_sample_rate" }
             };
         }
@@ -268,13 +287,13 @@ namespace Ni9239
             string statsFile = Path.Combine(dir, "statistics.csv");
             using (StreamWriter w = Csv(statsFile))
             {
-                w.WriteLine("channel,count,mean_V,min_V,max_V,peak_to_peak_V,rms_V,sample_stddev_V");
+                w.WriteLine("channel,count,mean_V,min_V,max_V,peak_to_peak_V,rms_V,sample_stddev_V,alias,unit");
                 for (int c = 0; c < channelCount; c++)
                 {
-                    var row = acc[c].Summary(); row["channel"] = c; row["channelName"] = SessionIO.ChannelLabel(s, c); row["enabled"] = SessionIO.IsChannelEnabled(s, c); rows.Add(row);
+                    var row = acc[c].Summary(); row["channel"] = c; row["channelName"] = SessionIO.ChannelLabel(s, c); row["enabled"] = SessionIO.IsChannelEnabled(s, c); ChannelMetadata.Tag(row, s, c); rows.Add(row);
                     if (!SessionIO.IsChannelEnabled(s, c)) { foreach (string key in new[] { "meanV", "minV", "maxV", "peakToPeakV", "rmsV", "sampleStdDevV" }) row[key] = null; continue; }
                     w.WriteLine(SessionIO.ChannelLabel(s, c) + "," + acc[c].Count + "," + Number(acc[c].Mean) + "," + Number(acc[c].Min) + "," + Number(acc[c].Max) + "," +
-                        Number(acc[c].Max - acc[c].Min) + "," + Number(acc[c].Rms) + "," + Number(acc[c].StdDev));
+                        Number(acc[c].Max - acc[c].Min) + "," + Number(acc[c].Rms) + "," + Number(acc[c].StdDev) + "," + ChannelMetadata.CsvText(ChannelMetadata.Name(s, c)) + "," + ChannelMetadata.CsvText(ChannelMetadata.Unit(s, c)));
                     plots[c].Flush();
                     if (!filtering) result.Series.Add(new AnalysisSeries { Name = SessionIO.ChannelLabel(s, c) + " 已处理", Channel = c, Domain = "time", XLabel = "时间 (s)", YLabel = "电压 (V)", X = plots[c].X.ToArray(), Y = plots[c].Y.ToArray() });
                     else if (c == o.Channel)
@@ -296,39 +315,46 @@ namespace Ni9239
 
         private static AnalysisResult RunSpectrum(SessionInfo s, AnalysisOptions o, string dir, long first, long last, double[] dcOffsets, CancellationToken cancel)
         {
-            int size = FftResolution.FromSize(o.FftSize, last - first);
+            ChannelProcessingOptions channelSettings = SignalProcessing.Channels(o, SessionIO.ChannelCount(s))[o.Channel];
+            int requestedSize = o.FftSize;
+            if (o.ChannelSettings != null) foreach (ChannelProcessingOptions channel in o.ChannelSettings)
+                if (channel != null && channel.Channel == o.Channel) { requestedSize = channelSettings.FftSize; break; }
+            int size = FftResolution.FromSize(requestedSize, last - first);
             if (last - first < 64) throw new ArgumentException("频谱分析至少需要 64 个真实样本；请延长采样窗口或分析时段。");
             var accumulator = new StreamingWelch(s.Rate, size);
-            long count = 0;
+            long count = 0; double signalMinimum = Double.PositiveInfinity, signalMaximum = Double.NegativeInfinity;
             var fx = new FilterChain(s.ProcessingApplied ? new AnalysisOptions() : o, s.Rate);
             foreach (SampleBlock b in Selected(s, first, last, dcOffsets, cancel))
                 for (int n = 0; n < b.Count; n++)
                 {
-                    accumulator.Add(fx.Push(b.Data[b.Stride * n + o.Channel]), cancel);
+                    double value = fx.Push(b.Data[b.Stride * n + o.Channel]);
+                    accumulator.Add(value, cancel); signalMinimum = Math.Min(signalMinimum, value); signalMaximum = Math.Max(signalMaximum, value);
                     count++;
                 }
             WelchResult spectrum = accumulator.Finish();
             if (spectrum.Segments < 1) throw new ArgumentException("当前时段无法形成完整 FFT 段。");
             string path = Path.Combine(dir, "spectrum.csv");
+            string alias = ChannelMetadata.Name(s, o.Channel), unit = ChannelMetadata.Unit(s, o.Channel);
             using (StreamWriter w = Csv(path))
             {
-                w.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz");
+                w.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int k = 0; k < spectrum.Frequency.Length; k++)
-                    w.WriteLine(Number(spectrum.Frequency[k]) + "," + Number(spectrum.Pxx[k]) + "," + Number(10 * Math.Log10(Math.Max(1e-30, spectrum.Pxx[k]))));
+                    w.WriteLine(Number(spectrum.Frequency[k]) + "," + Number(spectrum.Pxx[k]) + "," + Number(10 * Math.Log10(Math.Max(1e-30, spectrum.Pxx[k]))) + "," + DataCsvText(alias) + "," + DataCsvText(unit) + "," + DataCsvText(ChannelMetadata.PsdUnit(unit)));
             }
             var summary = BaseSummary(s, first, count);
-            summary["channel"] = o.Channel; summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel); summary["requestedFftSize"] = o.FftSize;
+            summary["channel"] = o.Channel; summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel); summary["requestedFftSize"] = requestedSize;
+            ChannelMetadata.Tag(summary, s, o.Channel);
             summary["fftSize"] = size; summary["segments"] = spectrum.Segments; summary["window"] = "periodic Hann";
             summary["overlapFraction"] = .5; summary["resolutionHz"] = s.Rate / size;
-            summary["detrend"] = "subtract each segment mean"; summary["psdUnits"] = "V^2/Hz, one-sided";
+            summary["detrend"] = "subtract each segment mean"; summary["psdUnits"] = ChannelMetadata.PsdUnit(ChannelMetadata.Unit(s, o.Channel)) + ", one-sided";
+            summary["spectrumQuantity"] = "power spectral density; dB values are 10*log10(PSD/(1 configured-unit squared/Hz)); no numeric unit conversion";
             summary["filter"] = o.Filter; summary["sampleSelection"] = "entire explicitly selected time interval; no silent truncation";
             summary["accumulationPolicy"] = "streaming Welch; bounded memory independent of selected duration; incomplete final FFT segment excluded";
             summary["spectralCoveredSamples"] = spectrum.Segments > 0 ? size + (long)(spectrum.Segments - 1) * (size / 2) : 0;
-            int peak = 1;
-            for (int i = 2; i < spectrum.Pxx.Length; i++) if (spectrum.Pxx[i] > spectrum.Pxx[peak]) peak = i;
-            summary["peakFrequencyHz"] = spectrum.Frequency[peak];
+            SetTargetBandFrequency(summary, spectrum, count, signalMinimum, signalMaximum, channelSettings.FrequencyMinimum, channelSettings.FrequencyMaximum);
+            summary["frequencyPolicy"] = TargetBandFrequencyPolicy;
             var result = new AnalysisResult { Kind = o.Kind, Summary = summary, OutputFiles = new[] { path } };
-            result.Series.Add(new AnalysisSeries { Name = SessionIO.ChannelLabel(s, o.Channel) + " Welch PSD", Domain = "frequency", Channel = o.Channel, XLabel = "频率 (Hz)", YLabel = "PSD (dBV²/Hz)", X = spectrum.Frequency, Y = spectrum.Pxx.Select(v => 10 * Math.Log10(Math.Max(1e-30, v))).ToArray() });
+            result.Series.Add(new AnalysisSeries { Name = alias + " Welch 功率谱密度", Alias = alias, Unit = unit, Domain = "frequency", Channel = o.Channel, XLabel = "频率 (Hz)", YLabel = ChannelMetadata.PsdLabel(unit), X = spectrum.Frequency, Y = spectrum.Pxx.Select(v => 10 * Math.Log10(Math.Max(1e-30, v))).ToArray() });
             return result;
         }
 
@@ -352,9 +378,10 @@ namespace Ni9239
             long nextOutput = first;
             long outputStep = Math.Max(1, (long)Math.Round(s.Rate / 10));
             string file = Path.Combine(dir, "lockin.csv");
+            string metadataSuffix = "," + ChannelMetadata.CsvText(ChannelMetadata.Name(s, o.Channel)) + "," + ChannelMetadata.CsvText(ChannelMetadata.Unit(s, o.Channel)) + ",\"rms_scaled_components_and_equivalent_R\"";
             using (StreamWriter w = Csv(file))
             {
-                w.WriteLine("sample_index,time_s,X_Vrms,Y_Vrms,R_Vrms,phase_deg,reference_frequency_Hz,valid,reason");
+                w.WriteLine("sample_index,time_s,X_Vrms,Y_Vrms,R_Vrms,phase_deg,reference_frequency_Hz,valid,reason,alias,unit,amplitude_convention");
                 foreach (SampleBlock b in Selected(s, first, last, dcOffsets, cancel))
                 {
                     for (int i = 0; i < b.Count; i++)
@@ -387,7 +414,7 @@ namespace Ni9239
                         if (previous == null)
                         {
                             AddLockInGap(first / s.Rate, plot, plotX, plotY, plotPhase);
-                            WriteInvalid(w, first, boundary, s.Rate, outputStep, ref nextOutput, "reference_acquiring", ref invalidRows);
+                            WriteInvalid(w, first, boundary, s.Rate, outputStep, ref nextOutput, "reference_acquiring", ref invalidRows, metadataSuffix);
                         }
                         else
                         {
@@ -396,7 +423,7 @@ namespace Ni9239
                             {
                                 AddLockInGap(previousBoundary / s.Rate, plot, plotX, plotY, plotPhase);
                                 WriteInvalid(w, previousBoundary, boundary, s.Rate, outputStep, ref nextOutput,
-                                    current.Valid ? "reference_reacquiring" : current.Reason, ref invalidRows);
+                                    current.Valid ? "reference_reacquiring" : current.Reason, ref invalidRows, metadataSuffix);
                                 lpx.Reset(); lpy.Reset(); warmupStart = Double.NaN;
                             }
                             else
@@ -416,7 +443,7 @@ namespace Ni9239
                                     bool phaseDefined = rv > 1e-12;
                                     double fv = previous.Frequency + u * (current.Frequency - previous.Frequency);
                                     bool settled = n / s.Rate - warmupStart >= 10 * tau;
-                                    w.WriteLine(n.ToString(Inv) + "," + Number(n / s.Rate) + "," + Number(xv) + "," + Number(yv) + "," + Number(rv) + "," + (phaseDefined ? Number(pv) : "") + "," + Number(fv) + "," + (settled ? "1," : "0,filter_settling"));
+                                    w.WriteLine(n.ToString(Inv) + "," + Number(n / s.Rate) + "," + Number(xv) + "," + Number(yv) + "," + Number(rv) + "," + (phaseDefined ? Number(pv) : "") + "," + Number(fv) + "," + (settled ? "1," : "0,filter_settling") + metadataSuffix);
                                     if (settled)
                                     {
                                         validRows++; rStats.Add(rv); xStats.Add(xv); yStats.Add(yv);
@@ -431,12 +458,15 @@ namespace Ni9239
                         previousBoundary = boundary; previous = current; nextFit += hop;
                     }
                 }
-                WriteInvalid(w, previousBoundary, first + total, s.Rate, outputStep, ref nextOutput, "reference_tail_without_future_window", ref invalidRows);
+                WriteInvalid(w, previousBoundary, first + total, s.Rate, outputStep, ref nextOutput, "reference_tail_without_future_window", ref invalidRows, metadataSuffix);
                 AddLockInGap(previousBoundary / s.Rate, plot, plotX, plotY, plotPhase);
             }
             var summary = BaseSummary(s, first, total);
             summary["channel"] = o.Channel; summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel); summary["referenceChannel"] = external ? (object)o.ReferenceChannel : null;
+            ChannelMetadata.Tag(summary, s, o.Channel);
             summary["referenceChannelName"] = external ? SessionIO.ChannelLabel(s, o.ReferenceChannel) : null;
+            summary["referenceAlias"] = external ? ChannelMetadata.Name(s, o.ReferenceChannel) : null;
+            summary["referenceUnit"] = external ? ChannelMetadata.Unit(s, o.ReferenceChannel) : null;
             summary["referenceMode"] = o.ReferenceMode; summary["nominalFrequencyHz"] = o.Frequency;
             summary["searchLowHz"] = external ? (object)(o.Frequency * (1 - o.SearchFraction)) : null;
             summary["searchHighHz"] = external ? (object)Math.Min(s.Rate * .45, o.Frequency * (1 + o.SearchFraction)) : null;
@@ -448,10 +478,11 @@ namespace Ni9239
             summary["outputRateHz"] = s.Rate / outputStep;
             summary["validRows"] = validRows; summary["invalidRows"] = invalidRows;
             summary["acceptedReferenceWindows"] = lockedWindows; summary["rejectedReferenceWindows"] = rejectedWindows;
-            summary["amplitudeConvention"] = "Vrms; cos reference; positive phase means signal leads reference";
+            summary["amplitudeConvention"] = "X/Y are signed RMS-scaled components; R=sqrt(X^2+Y^2) is target-carrier-equivalent RMS in amplitudeUnit (A/sqrt(2) for a settled A*cos tone), not broadband waveform RMS; positive phase means signal leads cosine reference";
+            summary["averagingConvention"] = "RMeanVrms is the arithmetic mean of R over valid outputs, not sqrt(mean(X)^2+mean(Y)^2); meanVectorPhaseDegrees is atan2(mean(Y),mean(X))";
             summary["referenceMethod"] = external ? "bounded sine/DC least-squares fit, phase interpolation; >=10 dB fit SNR, local envelope survival and <=45 degree phase innovation" : "internal numerical cos/sin; phase starts at selected interval";
             summary["referenceQualityPolicy"] = "whole-window and local-envelope tests; rapid chirp/AM may be rejected; valid is not a calibrated phase-uncertainty bound";
-            summary["phasePolicy"] = "undefined below 1e-12 Vrms numerical zero: CSV blank, summary null, phase plot gap; R remains a valid measurement";
+            summary["phasePolicy"] = "undefined below 1e-12 in configured amplitudeUnit numerical zero: CSV blank, summary null, phase plot gap; R remains a valid measurement";
             summary["dcPolicy"] = "joint constant/cos/sin fit per signal window; interpolate constant before mixing";
             summary["timeFilterPolicy"] = (o.Coupling == "ac" ? "complete-window channel mean removed before lock-in; " : "original channel voltage; ") +
                 "separate time-domain Filter option is not applied; clipping checked on raw input";
@@ -460,9 +491,9 @@ namespace Ni9239
             summary["XMeanVrms"] = xStats.Count > 0 ? (object)xStats.Mean : null;
             summary["YMeanVrms"] = yStats.Count > 0 ? (object)yStats.Mean : null;
             summary["meanVectorPhaseDegrees"] = xStats.Count > 0 && Math.Sqrt(xStats.Mean * xStats.Mean + yStats.Mean * yStats.Mean) > 1e-12 ? (object)(Math.Atan2(yStats.Mean, xStats.Mean) * 180 / Math.PI) : null;
-            summary["warning"] = tau < 1 / o.Frequency ? "时间常数短于一个载波周期，低频/DC/2f 残余纹波可能明显。" : "幅值为有噪声的模长，弱信号接近零时存在正偏差；valid=0 不用于统计。";
+            summary["warning"] = tau < 1 / o.Frequency ? "时间常数短于一个载波周期，低频/DC/2f 残余纹波可能明显。" : "锁相 R 是等效 RMS 标度的有噪声模长，弱信号接近零时存在正偏差；valid=0 不用于统计。";
             var result = new AnalysisResult { Kind = "lockin", Summary = summary, OutputFiles = new[] { file } };
-            result.Series.Add(new AnalysisSeries { Name = "锁相幅值 R", XLabel = "时间 (s)", YLabel = "幅值 (Vrms)", X = plot.X.ToArray(), Y = plot.Y.ToArray() });
+            result.Series.Add(new AnalysisSeries { Name = "锁相 R（等效有效值）", XLabel = "时间 (s)", YLabel = "R / Vrms", X = plot.X.ToArray(), Y = plot.Y.ToArray() });
             result.Series.Add(new AnalysisSeries { Name = "锁相同相 X", XLabel = "时间 (s)", YLabel = "X (Vrms)", X = plotX.X.ToArray(), Y = plotX.Y.ToArray() });
             result.Series.Add(new AnalysisSeries { Name = "锁相正交 Y", XLabel = "时间 (s)", YLabel = "Y (Vrms)", X = plotY.X.ToArray(), Y = plotY.Y.ToArray() });
             result.Series.Add(new AnalysisSeries { Name = "锁相相位", XLabel = "时间 (s)", YLabel = "相位 (°)", X = plotPhase.X.ToArray(), Y = plotPhase.Y.ToArray() });
@@ -474,10 +505,10 @@ namespace Ni9239
             foreach (DecimatedPlot p in plots) p.Add(time, Double.NaN);
         }
 
-        private static void WriteInvalid(StreamWriter writer, long start, long end, double rate, long step, ref long next, string reason, ref long count)
+        private static void WriteInvalid(StreamWriter writer, long start, long end, double rate, long step, ref long next, string reason, ref long count, string metadataSuffix)
         {
             if (next < start) next = start;
-            for (; next < end; next += step) { writer.WriteLine(next.ToString(Inv) + "," + Number(next / rate) + ",,,,,,0," + reason); count++; }
+            for (; next < end; next += step) { writer.WriteLine(next.ToString(Inv) + "," + Number(next / rate) + ",,,,,,0," + reason + metadataSuffix); count++; }
         }
     }
 

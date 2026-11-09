@@ -15,6 +15,7 @@ namespace Ni9239
         public SessionInfo Session;
         public Dictionary<string, AnalysisResult> Results = new Dictionary<string, AnalysisResult>();
         public double CapturedSeconds, ProcessingSeconds;
+        public CouplingOptions CouplingGraph;
     }
 
     public static class ContinuousCapture
@@ -105,7 +106,7 @@ namespace Ni9239
                         processing.Stop();
                         cancel.ThrowIfCancellationRequested();
                         completed = new ContinuousFrame {
-                            Cycle = cycle, Session = Metadata(session), Results = results,
+                            Cycle = cycle, Session = Metadata(session), Results = results, CouplingGraph = CouplingOptions.Copy(plan[0].CouplingGraph),
                             CapturedSeconds = session.SampleCount / session.Rate,
                             ProcessingSeconds = processing.Elapsed.TotalSeconds
                         };
@@ -218,6 +219,8 @@ namespace Ni9239
                 MaxAnalysisSeconds = source.MaxAnalysisSeconds, StoreTimeSeriesCsv = source.StoreTimeSeriesCsv,
                 ChannelSettings = CopyChannels(source.ChannelSettings),
                 MeasurementChannels = CopyMeasurements(source.MeasurementChannels),
+                MetricChannels = source.MetricChannels == null ? new int[0] : (int[])source.MetricChannels.Clone(),
+                CouplingGraph = CouplingOptions.Copy(source.CouplingGraph),
                 VirtualChannels = VirtualChannelProgram.CopyDefinitions(source.VirtualChannels)
             };
         }
@@ -230,7 +233,7 @@ namespace Ni9239
             {
                 ChannelProcessingOptions item = source[i];
                 if (item != null) copy[i] = new ChannelProcessingOptions {
-                    Channel = item.Channel, Enabled = item.Enabled, Coupling = item.Coupling, Filter = item.Filter,
+                    Channel = item.Channel, Enabled = item.Enabled, Alias = item.Alias, Unit = item.Unit, Coupling = item.Coupling, Filter = item.Filter,
                     Cutoff = item.Cutoff, HighCutoff = item.HighCutoff, NotchQ = item.NotchQ, FftSize = item.FftSize,
                     FrequencyMinimum = item.FrequencyMinimum, FrequencyMaximum = item.FrequencyMaximum
                 };

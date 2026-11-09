@@ -1,0 +1,14 @@
+{
+  "Kind": "coupling",
+  "CouplingGraph": {
+    "Enabled": true,
+    "Dimensions": [
+      { "Id": 1, "Channel": 0, "Metric": "rms" },
+      { "Id": 2, "Channel": 1, "Metric": "rms" },
+      { "Id": 3, "Channel": -1, "Metric": "time" }
+    ],
+    "XDimension": 3,
+    "YDimension": 1,
+    "NextDimensionId": 4
+  }
+}

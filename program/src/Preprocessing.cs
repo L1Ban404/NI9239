@@ -25,7 +25,7 @@ namespace Ni9239
             if (channelCount < 4 || channelCount > 4 + VirtualChannelProgram.MaximumFunctions) throw new ArgumentException("通道处理配置的数量无效。");
             string fallback = SessionIO.NormalizeCoupling(options == null ? "dc" : options.Coupling);
             var settings = new ChannelProcessingOptions[channelCount];
-            for (int c = 0; c < channelCount; c++) settings[c] = new ChannelProcessingOptions { Channel = c, Coupling = fallback };
+            for (int c = 0; c < channelCount; c++) settings[c] = new ChannelProcessingOptions { Channel = c, Coupling = fallback, Alias = ChannelMetadata.Identity(c), Unit = "1" };
             if (options == null) return settings;
             if (options.ChannelSettings == null)
             {
@@ -45,7 +45,7 @@ namespace Ni9239
                     throw new ArgumentException("通道处理配置必须使用有效且不重复的通道编号。");
                 seen[source.Channel] = true;
                 settings[source.Channel] = new ChannelProcessingOptions {
-                    Channel = source.Channel, Enabled = source.Enabled,
+                    Channel = source.Channel, Enabled = source.Enabled, Alias = ChannelMetadata.NormalizeAlias(source.Alias, source.Channel), Unit = ChannelMetadata.NormalizeUnit(source.Unit),
                     Coupling = SessionIO.NormalizeCoupling(String.IsNullOrWhiteSpace(source.Coupling) ? fallback : source.Coupling),
                     Filter = (source.Filter ?? "none").Trim().ToLowerInvariant(),
                     Cutoff = source.Cutoff, HighCutoff = source.HighCutoff, NotchQ = source.NotchQ, FftSize = source.FftSize,
@@ -66,7 +66,7 @@ namespace Ni9239
         {
             if (source == null) throw new ArgumentNullException("source");
             if (options == null) throw new ArgumentNullException("options");
-            if (source.ProcessingApplied) return source;
+            if (source.ProcessingApplied) { ChannelMetadata.Apply(source, options.ChannelSettings); return source; }
             if (SessionIO.ChannelCount(source) != 4) throw new InvalidDataException("未处理采集输入必须保留四个物理通道槽位。");
             if (!(source.Rate > 0) || !AnalysisEngine.Finite(source.Rate) || source.SampleCount < 0)
                 throw new InvalidDataException("采集记录的实际采样率或样本数无效。");
@@ -106,6 +106,13 @@ namespace Ni9239
                     SavedDataPolicy = "processed samples only; measured input is temporary disk staging, never a separate formal export"
                 })
             };
+            SessionIO.CopyAcquisitionMetadata(source, processed);
+            ChannelMetadata.Copy(source, processed); ChannelMetadata.Apply(processed, options.ChannelSettings);
+            for (int c = 0; c < settings.Length; c++) { settings[c].Alias = ChannelMetadata.Name(processed, c); settings[c].Unit = ChannelMetadata.Unit(processed, c); }
+            var description = Json().Deserialize<Dictionary<string, object>>(processed.ProcessingConfiguration);
+            description["ChannelSettings"] = settings; description["ChannelDescriptions"] = ChannelMetadata.Snapshot(processed);
+            description["NumericBasis"] = ChannelMetadata.NumericBasis; description["LegacyVoltageFieldPolicy"] = ChannelMetadata.LegacyVoltageFieldPolicy;
+            processed.ProcessingConfiguration = Json().Serialize(description);
             long expected = source.FirstSampleIndex;
             SessionWriter writer = null;
             try

@@ -53,9 +53,10 @@ namespace Ni9239
             double phase = IqPhaseAtIndex(first, o.Frequency, s.Rate, phaseOffset);
             double step = 2 * Math.PI * cyclesPerSample;
             string file = Path.Combine(dir, "iq.csv");
+            string metadataSuffix = "," + ChannelMetadata.CsvText(ChannelMetadata.Name(s, o.Channel)) + "," + ChannelMetadata.CsvText(ChannelMetadata.Unit(s, o.Channel)) + ",\"I_Q_envelope_peak_scaled_amplitude_Vrms_equivalent_RMS\"";
             using (StreamWriter writer = Csv(file))
             {
-                writer.WriteLine("output_index,sample_index,time_s,I_V,Q_V,envelope_Vpeak,amplitude_Vrms,phase_deg,valid,reason");
+                writer.WriteLine("output_index,sample_index,time_s,I_V,Q_V,envelope_Vpeak,amplitude_Vrms,phase_deg,valid,reason,alias,unit,amplitude_convention");
                 foreach (SampleBlock b in Selected(s, first, last, dcOffsets, cancel))
                 {
                     cancel.ThrowIfCancellationRequested();
@@ -102,7 +103,7 @@ namespace Ni9239
                                 if (phaseDefined) writer.Write(Number(angle));
                                 writer.Write(',');
                             }
-                            writer.Write(valid ? "1," : "0,"); writer.WriteLine(reason);
+                            writer.Write(valid ? "1," : "0,"); writer.WriteLine(reason + metadataSuffix);
                             if (valid)
                             {
                                 validRows++;
@@ -122,6 +123,7 @@ namespace Ni9239
             var summary = BaseSummary(s, first, total);
             summary["channel"] = o.Channel;
             summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel);
+            ChannelMetadata.Tag(summary, s, o.Channel);
             summary["referenceMode"] = "internal";
             summary["carrierFrequencyHz"] = o.Frequency;
             summary["referencePhaseDegrees"] = o.ReferencePhaseDegrees % 360;
@@ -145,8 +147,9 @@ namespace Ni9239
             summary["meanEnvelopeVpeak"] = statsEnvelope.Count > 0 ? (object)statsEnvelope.Mean : null;
             summary["meanAmplitudeVrms"] = statsEnvelope.Count > 0 ? (object)(statsEnvelope.Mean / Math.Sqrt(2)) : null;
             summary["mixingConvention"] = "I=LPF(2*x*cos(theta)); Q=LPF(-2*x*sin(theta)); z=I+jQ; theta=2*pi*carrier*sample_index/Fs+reference_phase";
-            summary["amplitudeConvention"] = "I/Q in V, envelope in Vpeak; amplitude_Vrms=envelope/sqrt(2) is carrier-equivalent RMS, not total RMS of arbitrary modulation";
-            summary["phaseConvention"] = "atan2(Q,I), degrees in [-180,180]; positive means signal leads cosine carrier; undefined at envelope<=1e-12 Vpeak";
+            summary["amplitudeConvention"] = "I/Q are signed peak-scaled components; envelope=sqrt(I^2+Q^2) is in amplitudeUnit (A for a settled A*cos tone); amplitude_Vrms=envelope/sqrt(2) is target-carrier-equivalent RMS in the same unit, not broadband waveform RMS";
+            summary["averagingConvention"] = "meanEnvelopeVpeak is the arithmetic mean of valid per-output envelope; meanAmplitudeVrms=meanEnvelopeVpeak/sqrt(2), not sqrt(mean(envelope^2)/2) or sqrt(mean(I)^2+mean(Q)^2)/sqrt(2)";
+            summary["phaseConvention"] = "atan2(Q,I), degrees in [-180,180]; positive means signal leads cosine carrier; undefined at envelope<=1e-12 in configured amplitudeUnit";
             summary["timeFilterPolicy"] = (o.Coupling == "ac" ? "complete-window channel mean removed before IQ; " : "original channel voltage; ") +
                 "no additional time-domain Filter; phase/filter states continuous across blocks; zero filter state at selected start; clipping checked on raw input";
             summary["delayPolicy"] = "causal IIR frequency-dependent delay; timestamps are processing sample times, no delay compensation or tail extension";
@@ -156,9 +159,9 @@ namespace Ni9239
             summary["warning"] = validRows == 0 ? "选段没有稳定且未削顶的 IQ 输出；请延长时段或检查输入和带宽。" :
                 "IIR 低通会改变基带幅相；IQ 保留相对载波频偏，未自动做载波/符号同步或通信协议解码。";
             var result = new AnalysisResult { Kind = "iq", Summary = summary, OutputFiles = new[] { file } };
-            result.Series.Add(new AnalysisSeries { Name = "IQ 同相 I", XLabel = "时间 (s)", YLabel = "I/Q / V", X = plotI.X.ToArray(), Y = plotI.Y.ToArray() });
-            result.Series.Add(new AnalysisSeries { Name = "IQ 正交 Q", XLabel = "时间 (s)", YLabel = "I/Q / V", X = plotQ.X.ToArray(), Y = plotQ.Y.ToArray() });
-            result.Series.Add(new AnalysisSeries { Name = "IQ 包络", XLabel = "时间 (s)", YLabel = "包络 (Vpeak)", X = plotEnvelope.X.ToArray(), Y = plotEnvelope.Y.ToArray() });
+            result.Series.Add(new AnalysisSeries { Name = "IQ 同相 I（峰值标度）", XLabel = "时间 (s)", YLabel = "I/Q（峰值标度）/ V", X = plotI.X.ToArray(), Y = plotI.Y.ToArray() });
+            result.Series.Add(new AnalysisSeries { Name = "IQ 正交 Q（峰值标度）", XLabel = "时间 (s)", YLabel = "I/Q（峰值标度）/ V", X = plotQ.X.ToArray(), Y = plotQ.Y.ToArray() });
+            result.Series.Add(new AnalysisSeries { Name = "IQ 包络（峰值标度）", XLabel = "时间 (s)", YLabel = "包络 / Vpeak", X = plotEnvelope.X.ToArray(), Y = plotEnvelope.Y.ToArray() });
             result.Series.Add(new AnalysisSeries { Name = "IQ 相位", XLabel = "时间 (s)", YLabel = "相位 (°)", X = plotPhase.X.ToArray(), Y = plotPhase.Y.ToArray() });
             return result;
         }
