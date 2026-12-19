@@ -381,7 +381,7 @@ namespace Ni9239
             {
                 mutex = new Mutex(false, "Global\\NI9239.Device." + safe);
                 try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
-                if (!owned) throw new BusyException("设备正在被另一个 NI9239 GUI/CLI 采集使用。");
+                if (!owned) throw new BusyException("设备正在被另一个 NI9239 实例使用。");
             }
             catch (UnauthorizedAccessException) { if (mutex != null) mutex.Dispose(); throw new BusyException("其他用户会话正在占用此采集设备。"); }
             catch { if (mutex != null && !owned) mutex.Dispose(); throw; }
