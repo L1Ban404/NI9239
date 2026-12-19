@@ -124,7 +124,7 @@ acquire 默认已生成处理后的正式会话。需要添加函数、去直流
 
 若使用函数，acquire/watch 的共用 data 配置必须包含其 VirtualChannels。
 
-## v2.1 分析参数
+## 频谱与单频分析参数
 
 full 模式对所选时间区间使用固定 Δf = 实际采样率 / 选段点数。将 FrequencyMinimum、FrequencyMaximum 缩至关注区间即可局部分析。结果中的 enbwHz 为等效噪声带宽，frequencyTiles 为完整选段扫描次数（每通道）。
 
@@ -133,6 +133,31 @@ full 模式对所选时间区间使用固定 Δf = 实际采样率 / 选段点�
 SpectrumMode 可选 full（全记录）、welch（TargetHz 为正数，Overlap 默认 0.5，范围 0–0.95）、points（原采样率 FftSize）。FrequencyMinimum 和 FrequencyMaximum 同时指定计算输出频段和峰频搜索范围。单独的 fft 命令不传 ChannelSettings 时沿用顶层 FftSize。
 
 Kind=lockin 下的 MeasurementChannels 按通道启用精密单频测量。Method 可选 search（默认）、fixed、external、power。Frequency 为目标频率。SearchUnit 默认 Hz，使用 SearchHz（默认 0.01）。设置 SearchUnit 为 ppm 时使用 SearchPpm（默认 100），实际半宽为 Frequency × SearchPpm / 1000000。SegmentSeconds、TrackingSeconds、Diagnose 控制分段时长、参考跟踪窗和稳定性诊断。自动寻频的交叉验证、相位相干性和局部噪声检查始终启用。外部参考需指定另一有效 ReferenceChannel，旧 ReferenceMode=external 同样启用外参。多通道结果格式见[操作手册](README.md#精密单频测量)。不传 MeasurementChannels 时保留原单通道四阶锁相算法和 valid 字段。
+
+### 在已有记录中查找 10 Hz 分量
+
+将以下内容保存为 `tone.json`。示例在 ai0 的 9.99–10.01 Hz 范围内自动寻频，使用整段输入并启用稳定性诊断。
+
+~~~json
+{
+  "Kind": "lockin",
+  "MeasurementChannels": [
+    {
+      "Channel": 0, "Enabled": true, "Method": "search",
+      "Frequency": 10, "SearchUnit": "Hz", "SearchHz": 0.01,
+      "SegmentSeconds": 0, "Diagnose": true
+    }
+  ]
+}
+~~~
+
+~~~powershell
+.\NI9239.Cli.exe analyze --input .\data\实际会话目录 --kind lockin --config .\tone.json --out .\results\tone
+~~~
+
+CLI 为各通道分别写文件。本例在 `ai0_lockin.csv` 中读取 `row=summary` 的整段结果。GUI 保存时会合并为 `lockin.csv` 并添加 `channel` 列。先检查 `status`、`warning` 和 `cross_validation`，再看拟合频率 `fit_Hz` 与有效值 `rms`。若段间相位变化明显，可将 `Method` 改为 `power`，保留 `SegmentSeconds=0` 自动选段。分段模式不报告全程相位。
+
+## 导出与格式转换
 
 ~~~powershell
 .\NI9239.Cli.exe export --input .\data\实际会话目录 --format csv --out .\exports

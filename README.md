@@ -6,7 +6,7 @@ Windows x64 单页采集与分析工具。支持四路同步采样、函数通�
 
 ## 下载与运行
 
-1. 获取 NI9239-v2.5.0-win-x64.zip 后，完整解压到可写目录。
+1. 在 [v2.5.0 发布页](https://github.com/L1Ban404/NI9239/releases/tag/v2.5.0) 的 Assets 中下载 [NI9239-v2.5.0-win-x64.zip](https://github.com/L1Ban404/NI9239/releases/download/v2.5.0/NI9239-v2.5.0-win-x64.zip)，核对同页 `SHA256SUMS.txt` 后完整解压到可写目录。Source code 归档不含可执行文件。
 2. 按 [驱动安装教程](driver/最小安装教程.md) 安装 NI-DAQmx Runtime，连接兼容机箱和 NI 9239。
 3. 进入解压目录的 `program`，保持 `NI9239.exe`、`NI9239.Cli.exe`、`NI9239.Core.dll` 在同一目录，双击 `NI9239.exe`。
 4. 点击“刷新设备”，确认能选到 NI 9239。若未识别，先执行 [设备检查与排错](driver/最小安装教程.md)。
@@ -14,6 +14,10 @@ Windows x64 单页采集与分析工具。支持四路同步采样、函数通�
 运行环境：Windows 11 x64、.NET Framework 4.8 或更高的 4.x 运行时。应用通过 NI-DAQmx C API 访问硬件，无需 Python、LabVIEW、Visual Studio 或 NuGet。当前实机验证组合为 NI 9239 + cDAQ-9171；其他机箱须由所安装的 NI-DAQmx 支持。
 
 便携包保留仓库的文档目录：根目录为 README、许可与版本记录；`program` 放运行文件和示例；`driver` 放驱动说明与脚本；`docs` 放功能及技术手册。驱动安装包需从 NI 官方另外取得。请保留这个目录结构，以便文档相对链接正常跳转。
+
+## 从 v1.2.0 升级
+
+请先保留原实验目录。新版可重开旧会话，IQ 和耦合图的历史结果仍需用 [v1.2.0](https://github.com/L1Ban404/NI9239/releases/tag/v1.2.0) 查看。单次保存会直接写入所选目录，建议每次新建文件夹。旧版配置、单频 CSV 和保存方式的变化见[发布说明](docs/releases/v2.5.0.md)。
 
 ## 第一次采样
 
@@ -25,7 +29,7 @@ Windows x64 单页采集与分析工具。支持四路同步采样、函数通�
 
 [操作手册](program/README.md) · [CLI](program/CLI.md) · [界面图解](docs/功能图解.md) · [算法与格式](docs/技术说明.md) · [验证范围](docs/验证范围.md) · [版本记录](CHANGELOG.md)
 
-在项目根目录使用 PowerShell 运行以下命令。第一条生成程序，第二条生成包含说明和配置的便携包。
+从源码构建时，在仓库根目录使用 PowerShell 7 运行以下命令。第一条生成程序，第二条生成包含说明和配置的便携包。
 
 ~~~powershell
 .\program\build.ps1
