@@ -45,7 +45,6 @@ internal sealed class EditorCommitFilter : IMessageFilter
         readonly ComboBox virtualSelector=Combo(75); readonly CheckBox virtualActive=new CheckBox{Text="开启",AutoSize=true}; readonly List<VirtualChannelDefinition> virtualDefinitions=new List<VirtualChannelDefinition>(); Button addFunction,editFunction; Panel statisticsPanel; readonly NumericUpDown frequencyMin=Number(1,0,25000,9,155),frequencyMax=Number(100,.000000001m,25000,9,155);
         readonly SignalPlot timePlot=new SignalPlot(),frequencyPlot=new SignalPlot(),lockPlot=new SignalPlot();
         readonly DataGridView statistics=new DataGridView();
-        readonly TextBox lockSummary=SummaryBox();
         readonly List<Control> samplingControls=new List<Control>(),dataControls=new List<Control>(),measurementControls=new List<Control>();
         readonly List<Button> idleButtons=new List<Button>();
         readonly ProgressBar progress=new ProgressBar{Dock=DockStyle.Bottom,Height=4};
@@ -69,7 +68,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.3.1";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.3.2";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(20,10,20,8);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
@@ -105,7 +104,6 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         static NumericUpDown Number(decimal value,decimal min,decimal max,int decimals,int width){return new CompactNumber{Minimum=min,Maximum=max,Value=value,DecimalPlaces=decimals,Width=width};}
         static Label LabelText(){return new Label{AutoSize=true,ForeColor=Color.FromArgb(100,116,139)};}
-        static TextBox SummaryBox(){return new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Color.White,ForeColor=Color.FromArgb(71,85,105)};}
         static FlowLayoutPanel Bar(){return new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=true,BackColor=Color.White,Padding=new Padding(14,8,8,7)};}
         Button Button(string text,Action action)
         {
@@ -375,7 +373,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void ClearResults()
         {
             foreach(AnalysisResult result in results.Values)DeleteResultFiles(result);results.Clear();measurementDirty.Clear();continuousResults.Clear();displayedData=lastLock=null;if(processedRoot.Length>0)workspace.DeleteOutputRoot(processedRoot);processedRoot=preparedSignature="";processedShort=null;lock(sync){generation++;pendingFrame=null;}
-            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})plot.SetCurves(new List<Curve>(),"","","等待采样 / 自动计算");foreach(DataGridViewRow row in statistics.Rows){row.Cells[0].Value=ChannelName(row.Index);row.Cells[1].Value="0";for(int i=2;i<statistics.Columns.Count;i++)row.Cells[i].Value="—";row.ErrorText="";}UpdateInactiveRows();dataStatus.Text="启用通道处理后统计 · 尚无结果";lockSummary.Text="启用后，有对应采样数据便会自动计算和绘图。";
+            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})plot.SetCurves(new List<Curve>(),"","","等待采样 / 自动计算");foreach(DataGridViewRow row in statistics.Rows){row.Cells[0].Value=ChannelName(row.Index);row.Cells[1].Value="0";for(int i=2;i<statistics.Columns.Count;i++)row.Cells[i].Value="—";row.ErrorText="";}UpdateInactiveRows();dataStatus.Text="启用通道处理后统计 · 尚无结果";ToneMessage("等待测量");
         }
         void ClearCurrent(bool replace){analysisPending=saveAfterAnalysis=false;configurationRevision++;automaticError="";ClearResults();if(replace){ExperimentWorkspace old=workspace;workspace=new ExperimentWorkspace();old.Dispose();}lastSession=currentShort=null;capturedConfiguration=null;savedDirectory="";dirty=false;lock(sync){snapshot=null;completed=displayedCycle=0;}}
         void DeleteResultFiles(AnalysisResult result){if(result==null||result.OutputFiles==null)return;var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);foreach(string file in result.OutputFiles)if(!String.IsNullOrWhiteSpace(file))directories.Add(Path.GetDirectoryName(Path.GetFullPath(file)));foreach(string directory in directories)workspace.DeleteOutputRoot(directory);}
@@ -438,7 +436,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             },delegate(object value){
                 AutomaticOutcome complete=(AutomaticOutcome)value;
                 if(complete.Revision!=configurationRevision){foreach(string root in complete.CreatedRoots)workspace.DeleteOutputRoot(root);analysisPending=true;return;}
-                if(complete.Error!=null){ClearResults();automaticError=complete.Error;saveAfterAnalysis=false;captureStatus.Text="自动处理失败："+complete.Error;dataStatus.Text=captureStatus.Text;lockSummary.Text=captureStatus.Text;return;}
+                if(complete.Error!=null){ClearResults();automaticError=complete.Error;saveAfterAnalysis=false;captureStatus.Text="自动处理失败："+complete.Error;dataStatus.Text=captureStatus.Text;ToneMessage(captureStatus.Text);return;}
                 foreach(AnalysisResult old in results.Values)DeleteResultFiles(old);results.Clear();if(processedRoot.Length>0&&processedRoot!=complete.PreparedRoot)workspace.DeleteOutputRoot(processedRoot);
                 processedShort=complete.Processed;processedRoot=complete.PreparedRoot??"";preparedSignature=complete.Signature;
                 foreach(var entry in complete.Results)results[entry.Key]=entry.Value;
@@ -464,7 +462,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void RenderMeasurement(string kind,bool preserve)
         {
             AnalysisResult result=lastLock;if(result==null)return;
-            lockSummary.Text=Readable(result,activeMode==2);
+            RenderToneTable(result);
             int selected=lockEditor,index=Math.Max(0,lockQuantity.SelectedIndex);
             var curves=new List<Curve>();
             string unit=ChannelMetadata.UnitText(ChannelMetadata.Unit(channelSettings,selected));
@@ -546,41 +544,6 @@ internal sealed class EditorCommitFilter : IMessageFilter
         {
             object v;
             return row.TryGetValue(key,out v)&&v!=null?Convert.ToDouble(v,Inv).ToString("G6",Inv):"—";
-        }
-        string Readable(AnalysisResult result,bool repeating)
-        {
-            var s=AsDictionary(result.Summary);var b=new System.Text.StringBuilder();if(s.ContainsKey("error"))return "当前窗口无有效结果："+Value(s,"error");b.AppendLine("实际采样率 "+Value(s,"actualSampleRateHz")+" S/s    样本数 "+Value(s,"sampleCount"));b.AppendLine("使用各通道处理后的信号 · 检出状态及随机误差为估计值。");
-            object channels;if(s.TryGetValue("channels",out channels))
-            {
-                foreach(object item in (System.Collections.IEnumerable)channels){var row=AsDictionary(item);int c=Convert.ToInt32(row["channel"],Inv);string prefix="\r\n"+ResultChannelName(row,c)+"  ",unit=" "+ChannelMetadata.UnitText(ResultUnit(row,c));object enabled;if(row.TryGetValue("enabled",out enabled)&&!Convert.ToBoolean(enabled,Inv))continue;if(row.ContainsKey("error")){b.AppendLine(prefix+"测量无效："+Value(row,"error"));continue;}
-                    if(result.Kind=="lockin")
-                    {
-                        int m=Array.IndexOf(toneModes,Value(row,"method"));
-                        b.AppendLine(prefix+(m<0?"":toneLabels[m])+" · "+Value(row,"quality"));
-                        b.AppendLine("有效值  "+BriefNumber(row,"rms")+unit+"\r\n峰值 "+BriefNumber(row,"peak")+unit);
-                        b.AppendLine("随机误差 "+BriefNumber(row,"errorRms")+unit+"\r\n噪声 "+BriefNumber(row,"noiseRms")+unit);
-                        b.AppendLine("目标 "+Value(row,"nominalFrequencyHz")+" Hz\r\n相位 "+BriefNumber(row,"phaseDegrees")+" °");
-                        if(m==0||m==2)b.AppendLine((m==0 && Value(row,"quality")!="检出（估计）"?"候选 ":"拟合 ")+Value(row,"fitHz")+" Hz\r\n频偏 "+BriefNumber(row,"offsetHz")+" Hz");
-                        if(m==0)
-                        {
-                            b.AppendLine("相对频偏 "+BriefNumber(row,"offsetPpm")+" ppm");
-                            b.AppendLine("交叉验证  "+Value(row,"crossValidation"));
-                            b.AppendLine("两段相位差  "+BriefNumber(row,"phaseErrorDegrees")+" °");
-                            b.AppendLine("相位相干性  "+BriefNumber(row,"phaseCoherence"));
-                            b.AppendLine("局部噪声底  "+BriefNumber(row,"localNoisePsd")+unit+"²/Hz");
-                        }
-                        if(m==3)b.AppendLine("原始功率 "+BriefNumber(row,"rawPower")+"\r\n净功率 "+BriefNumber(row,"netPower")+unit+"²");
-                        b.AppendLine("有效积分 "+BriefNumber(row,"effectiveSeconds")+" s · "+Value(row,"validRows")+" 段");
-                        b.AppendLine("稳定性 "+Value(row,"stability")+"\r\n"+Value(row,"warning"));
-                    }
-
-                }
-                b.AppendLine(repeating?"\r\n持续模式逐轮刷新并清理磁盘，不可保存。":"\r\n各开启通道独立计算；启用的通道自动计算，保存共用处理后的信号。");return b.ToString();
-            }
-            int selected=lockEditor;string signalUnit=" "+ChannelMetadata.UnitText(ResultUnit(s,selected));
-            if(result.Kind=="lockin"){b.AppendLine("\r\n目标频率 "+Value(s,"nominalFrequencyHz")+" Hz    参考 "+Value(s,"referenceMode"));b.AppendLine("R（等效有效值）均值 "+Value(s,"RMeanVrms")+signalUnit+"    标准差 "+Value(s,"RStdDevVrms")+signalUnit);b.AppendLine("X "+Value(s,"XMeanVrms")+signalUnit+"    Y "+Value(s,"YMeanVrms")+signalUnit+"    相位 "+Value(s,"meanVectorPhaseDegrees")+" °");b.AppendLine("每级 τ "+Value(s,"tauPerPoleSeconds")+" s    总带宽 "+Value(s,"total3dBBandwidthHz")+" Hz    稳定时间约 "+Value(s,"settling99PercentSeconds")+" s");}
-
-            b.AppendLine("有效 "+Value(s,"validRows")+" 点    无效 "+Value(s,"invalidRows")+" 点");b.AppendLine(Value(s,"warning"));b.AppendLine(repeating?"\r\n持续模式逐轮刷新并清理磁盘，不可保存。":"\r\n尚未导出，使用底部统一保存。");return b.ToString();
         }
         static bool Finite(double value){return !Double.IsNaN(value)&&!Double.IsInfinity(value);}
         static void SetNumber(NumericUpDown number,double value){if(Finite(value))number.Value=(decimal)Math.Max((double)number.Minimum,Math.Min((double)number.Maximum,value));}

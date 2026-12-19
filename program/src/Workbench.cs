@@ -122,6 +122,151 @@ namespace Ni9239
             SaveEditor();SyncPanels();
             captureStatus.Text="已将当前通道的分析与导出范围设为 "+lo+" 至 "+hi+" Hz。";
         }
+        readonly DataGridView toneTable=new DataGridView();
+        bool showDiagnostics;
+        Font resultBold;
+
+        void BuildToneTable(Panel area)
+        {
+            resultBold=new Font(Font,FontStyle.Bold);
+            toneTable.Disposed+=delegate{resultBold.Dispose();};
+            toneTable.Dock=DockStyle.Right;
+            toneTable.Width=310;
+            toneTable.BackgroundColor=Color.White;
+            toneTable.BorderStyle=BorderStyle.None;
+            toneTable.ReadOnly=true;
+            toneTable.AllowUserToAddRows=toneTable.AllowUserToDeleteRows=false;
+            toneTable.AllowUserToResizeRows=toneTable.AllowUserToResizeColumns=false;
+            toneTable.RowHeadersVisible=toneTable.ColumnHeadersVisible=false;
+            toneTable.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;
+            toneTable.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;
+            toneTable.GridColor=Color.FromArgb(230,237,245);
+            toneTable.RowTemplate.Height=30;
+            toneTable.DefaultCellStyle.Padding=new Padding(6,2,6,2);
+            toneTable.DefaultCellStyle.ForeColor=Color.FromArgb(49,65,85);
+            toneTable.DefaultCellStyle.SelectionBackColor=Color.FromArgb(224,238,255);
+            toneTable.DefaultCellStyle.SelectionForeColor=Color.FromArgb(32,63,120);
+            toneTable.Columns.Add("metric","项目");
+            toneTable.Columns.Add("value","结果");
+            toneTable.Columns[0].FillWeight=40;
+            toneTable.Columns[1].FillWeight=60;
+            toneTable.Columns[1].DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleRight;
+            foreach(DataGridViewColumn col in toneTable.Columns)col.SortMode=DataGridViewColumnSortMode.NotSortable;
+            area.Controls.Add(toneTable);
+            Button details=null;
+            details=Button("显示详情",delegate{
+                showDiagnostics=!showDiagnostics;
+                details.Text=showDiagnostics?"收起详情":"显示详情";
+                if(lastLock!=null)RenderToneTable(lastLock);
+            });
+            details.Name="toneDiagnostics";
+            details.Padding=Padding.Empty;
+            details.MinimumSize=Size.Empty;
+            details.AutoSize=false;
+            details.Size=new Size(91,28);
+            area.Resize+=delegate{details.Location=new Point(Math.Max(116,area.ClientSize.Width-170),1);};
+            details.Location=new Point(Math.Max(116,area.ClientSize.Width-170),1);
+            area.Controls.Add(details);
+            details.BringToFront();
+            ToneMessage("等待测量");
+        }
+
+        void ToneMessage(string message)
+        {
+            toneTable.Rows.Clear();
+            AddResult("测量状态",message);
+            toneTable.ClearSelection();
+        }
+
+        DataGridViewRow AddResult(string label,string value)
+        {
+            var row=toneTable.Rows[toneTable.Rows.Add(label,value)];
+            row.Cells[0].ToolTipText=label;
+            row.Cells[1].ToolTipText=value;
+            return row;
+        }
+
+        void RenderToneTable(AnalysisResult result)
+        {
+            var summary=AsDictionary(result.Summary);
+            object channels;
+            if(!summary.TryGetValue("channels",out channels))
+            {
+                ToneMessage(summary.ContainsKey("error")?Value(summary,"error"):"等待测量");
+                return;
+            }
+            int top=toneTable.FirstDisplayedScrollingRowIndex;
+            toneTable.SuspendLayout();
+            try
+            {
+                toneTable.Rows.Clear();
+                foreach(object item in (System.Collections.IEnumerable)channels)
+                {
+                    var row=AsDictionary(item);
+                    int c=Convert.ToInt32(row["channel"],Inv);
+                    if(c<0||c>=lockSettings.Length||!lockSettings[c].Enabled||!Convert.ToBoolean(row["enabled"],Inv))continue;
+                    bool error=row.ContainsKey("error");
+                    string state=error?"测量无效":Value(row,"quality");
+                    bool detected=state=="检出（估计）";
+                    var heading=AddResult(ResultChannelName(row,c),state);
+                    heading.DefaultCellStyle.BackColor=Color.FromArgb(239,245,252);
+                    heading.DefaultCellStyle.Font=resultBold;
+                    heading.Cells[1].Style.ForeColor=detected?Color.FromArgb(0,115,88):
+                        state=="测量无效"?Color.Firebrick:Color.FromArgb(152,84,0);
+                    if(error)
+                    {
+                        var reason=AddResult("原因",Value(row,"error"));
+                        reason.Cells[1].Style.WrapMode=DataGridViewTriState.True;
+                        reason.Height=reason.GetPreferredHeight(reason.Index,DataGridViewAutoSizeRowMode.AllCells,true);
+                        continue;
+                    }
+                    string mode=Value(row,"method"),unit=ChannelMetadata.UnitText(ResultUnit(row,c));
+                    bool hasFit=mode=="search"||mode=="external";
+                    Action<string,string,string> add=delegate(string label,string key,string suffix){
+                        string v=key=="fitHz"||key=="nominalFrequencyHz"?Value(row,key):BriefNumber(row,key);
+                        AddResult(label,v=="—"?v:v+" "+suffix);
+                    };
+                    add("有效值 RMS","rms",unit);
+                    var primary=toneTable.Rows[toneTable.Rows.Count-1].Cells[1];
+                    primary.Style.Font=resultBold;
+                    primary.Style.ForeColor=Color.FromArgb(29,78,190);
+                    add(hasFit?(detected?"拟合频率":"候选频率"):"目标频率",hasFit?"fitHz":"nominalFrequencyHz","Hz");
+                    if(mode!="power")add("相位","phaseDegrees","°");
+                    string warning=Value(row,"warning");
+                    if(!String.IsNullOrWhiteSpace(warning)&&warning!="—")heading.Cells[1].ToolTipText=warning;
+                    if(!showDiagnostics)continue;
+                    if(!String.IsNullOrWhiteSpace(warning)&&warning!="—")
+                    {
+                        var note=AddResult("提示",warning);
+                        note.Cells[1].Style.WrapMode=DataGridViewTriState.True;
+                        note.Height=note.GetPreferredHeight(note.Index,DataGridViewAutoSizeRowMode.AllCells,true);
+                    }
+                    int m=Array.IndexOf(toneModes,mode);
+                    if(m>=0)AddResult("测量模式",toneLabels[m]);
+                    add("峰值","peak",unit);
+                    add("随机误差","errorRms",unit);
+                    add("噪声","noiseRms",unit);
+                    if(hasFit){add("目标频率","nominalFrequencyHz","Hz");add("频偏","offsetHz","Hz");}
+                    if(mode=="search")
+                    {
+                        add("相对频偏","offsetPpm","ppm");
+                        AddResult("交叉验证",Value(row,"crossValidation"));
+                        add("两段相位差","phaseErrorDegrees","°");
+                        add("相位相干性","phaseCoherence","");
+                        add("局部噪声底","localNoisePsd",unit+"²/Hz");
+                    }
+                    if(mode=="power"){add("原始功率","rawPower",unit+"²");add("净功率","netPower",unit+"²");}
+                    add("有效积分","effectiveSeconds","s");
+                    AddResult("有效段数",Value(row,"validRows"));
+                    AddResult("稳定性",Value(row,"stability"));
+                }
+                if(toneTable.Rows.Count==0)ToneMessage("等待测量");
+                toneTable.ClearSelection();
+                if(top>0 && top<toneTable.Rows.Count && continuous)toneTable.FirstDisplayedScrollingRowIndex=top;
+            }
+            finally{toneTable.ResumeLayout();}
+        }
+
         void BuildWorkbench()
         {
             ConfigureStatistics(); statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
@@ -134,8 +279,8 @@ namespace Ni9239
             refine.Left=120;refine.BringToFront();
             tips.SetToolTip(refine,"框选后，将当前通道切换到全记录模式，并按可视频带计算和导出。");
             frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
-            var lockArea=new Panel();lockSummary.Dock=DockStyle.Right;lockSummary.Width=310;
-            lockArea.Controls.Add(lockPlot);lockArea.Controls.Add(lockSummary);
+            var lockArea=new Panel();
+            lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);
             panes.AddRange(new Control[]{timePlot,frequencyArea,lockArea,statisticsPanel});
             for(int i=0;i<panes.Count;i++)
             {
@@ -161,6 +306,14 @@ namespace Ni9239
             overlap.Enabled=edit&&(welch||points);
             fftSize.Enabled=edit&&points;
             UpdateRangeFields();
+            foreach(DataGridViewRow row in statistics.Rows)
+            {
+                int channelIndex=row.Index;
+                bool shown=channelIndex<captureMask.Length && captureMask[channelIndex] && channelSettings[channelIndex].StatsEnabled;
+                if(row.Visible==shown)continue;
+                if(!shown && statistics.CurrentRow==row)statistics.CurrentCell=null;
+                row.Visible=shown;
+            }
             int next=0;
             for(int i=0;i<channelSettings.Length;i++)if(i<captureMask.Length&&captureMask[i]){
                 var c=channelSettings[i];next|=(c.TimeEnabled?1:0)|(c.PsdEnabled?2:0)|(lockSettings[i].Enabled?4:0)|(c.StatsEnabled?8:0);
