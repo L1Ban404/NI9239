@@ -81,8 +81,8 @@ namespace Ni9239
                     AnalysisOptions o = a.ContainsKey("config") ? Json.Deserialize<AnalysisOptions>(File.ReadAllText(a["config"])) : new AnalysisOptions();
                     if (o == null) throw new ArgumentException("Empty analysis config.");
                     o.Kind = (Get(a,"kind",o.Kind) ?? "stats").Trim().ToLowerInvariant();
-                    if (Array.IndexOf(new[] { "data", "stats", "filter", "fft", "lockin", "iq" }, o.Kind) < 0)
-                        throw new ArgumentException("Unknown or removed analysis kind: " + o.Kind + ". Use data, stats, filter, fft, lockin or iq.");
+                    if (Array.IndexOf(new[] { "data", "stats", "filter", "fft", "lockin" }, o.Kind) < 0)
+                        throw new ArgumentException("Unknown or removed analysis kind: " + o.Kind + ". Use data, stats, filter, fft, lockin.");
                     ApplyCoupling(a,o);
                     SessionInfo session = SessionIO.Load(Required(a,"input"),Cancel.Token);
                     AnalysisResult analysis = AnalysisEngine.Run(session,o,output,Cancel.Token);
@@ -235,15 +235,15 @@ namespace Ni9239
             "devices\n"+
             "acquire --out DIR [--device NAME] [--rate 50000] [--seconds 5] [--format csv|bin] [--channels 0,1,2,3] [--config JSON] [--coupling dc|ac]\n"+
             "watch   [--device NAME] [--rate 50000] [--seconds 5] [--cycles N] [--config JSON] [--coupling dc|ac] [--channels 0,1,2,3]\n"+
-            "analyze --input SESSION --out DIR --kind data|stats|filter|fft|lockin|iq [--config JSON] [--coupling dc|ac]\n"+
+            "analyze --input SESSION --out DIR --kind data|stats|filter|fft|lockin [--config JSON] [--coupling dc|ac]\n"+
             "export  --input SESSION --out DIR [--format csv|bin] [--start SECONDS] [--end SECONDS] [--config JSON] [--coupling dc|ac]\n"+
             "acquire saves one processed capture as CSV or binary; both formats support all analysis.\n"+
             "watch repeats acquire/process/clear windows; --cycles 0 or omitted runs until Ctrl+C. Saving/--out is disabled.\n"+
             "watch --config accepts one analysis-options object or an array; per-channel data analysis always runs (whole window by default).\n"+
-            "data uses independent ChannelSettings: Enabled, Coupling dc|ac, Filter, Cutoff, HighCutoff, NotchQ, FftSize, FrequencyMinimum and FrequencyMaximum.\n"+
+            "data uses independent ChannelSettings: TimeEnabled, StatsEnabled, PsdEnabled, SpectrumMode (full|welch|points), TargetHz, Overlap, Enabled (filter), Coupling dc|ac, Filter, Cutoff, HighCutoff, NotchQ, FftSize, FrequencyMinimum and FrequencyMaximum.\n"+
             "VirtualChannels defines ordered f1, f2, ... expressions using acquired ai0..ai3, earlier functions, constants and + - * / parentheses. Virtual channels use indexes 4, 5, ... in analysis options.\n"+
             "--channels selects hardware inputs; omitted means all four. Disabled channels are not acquired or exported, and cannot be analyzed.\n"+
-            "lockin/iq accept MeasurementChannels with per-channel Enabled flags. All enabled analysis consumes the same common filtered input.\n"+
+            "lockin accept MeasurementChannels with per-channel Enabled flags. All enabled analysis consumes the same common filtered input.\n"+
             "Acquisition output contains processed physical and virtual voltages only. Each channel's Coupling ac subtracts its complete capture/window mean before filtering; --coupling optionally overrides every channel. Reopening processed sessions never filters twice.\n"+
             "export preprocesses old measured sessions before saving; an already processed session is converted without applying filters again.\n"+
             "File-writing commands require explicit --out; no default experiment directory is used.\n"+

@@ -1,9 +1,13 @@
 {
   "Kind": "fft",
   "Channel": 0,
-  "ReferenceChannel": 1,
-  "FftSize": 4096,
-  "StartSeconds": 0,
-  "EndSeconds": 10,
-  "VirtualChannels": []
+  "ChannelSettings": [
+    {
+      "Channel": 0,
+      "PsdEnabled": true,
+      "SpectrumMode": "full",
+      "FrequencyMinimum": 1,
+      "FrequencyMaximum": 100
+    }
+  ]
 }

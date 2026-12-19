@@ -15,7 +15,6 @@ namespace Ni9239
         public SessionInfo Session;
         public Dictionary<string, AnalysisResult> Results = new Dictionary<string, AnalysisResult>();
         public double CapturedSeconds, ProcessingSeconds;
-        public CouplingOptions CouplingGraph;
     }
 
     public static class ContinuousCapture
@@ -78,13 +77,14 @@ namespace Ni9239
                         Stopwatch processing = Stopwatch.StartNew();
                         // Every derived page shares exactly one AC/filter pass over this window.
                         // The measured source remains owned scratch and never becomes a saved experiment payload.
-                        session = SignalProcessing.Prepare(session, plan[0], workspace.CreateOutputRoot("processed"), cancel);
+                        if(NeedsPreparation(plan)) session = SignalProcessing.Prepare(session, plan[0], workspace.CreateOutputRoot("processed"), cancel);
                         var results = new Dictionary<string, AnalysisResult>();
                         long cachedBytes = 0;
                         if (session.Segments != null) foreach (SegmentInfo segment in session.Segments)
                             cachedBytes = checked(cachedBytes + segment.Bytes);
                         foreach (AnalysisOptions item in plan)
                         {
+                            if(!Requested(item))continue;
                             cancel.ThrowIfCancellationRequested();
                             if (progress != null) progress(new CaptureProgress {
                                 Samples = session.SampleCount, Bytes = cachedBytes, Rate = session.Rate,
@@ -106,7 +106,7 @@ namespace Ni9239
                         processing.Stop();
                         cancel.ThrowIfCancellationRequested();
                         completed = new ContinuousFrame {
-                            Cycle = cycle, Session = Metadata(session), Results = results, CouplingGraph = CouplingOptions.Copy(plan[0].CouplingGraph),
+                            Cycle = cycle, Session = Metadata(session), Results = results,
                             CapturedSeconds = session.SampleCount / session.Rate,
                             ProcessingSeconds = processing.Elapsed.TotalSeconds
                         };
@@ -119,6 +119,20 @@ namespace Ni9239
                     cancel.ThrowIfCancellationRequested();
                 }
             }
+        }
+
+        private static bool Requested(AnalysisOptions item)
+        {
+            if(item.Kind=="data")return item.ChannelSettings!=null && Array.Exists(item.ChannelSettings,c=>c!=null && c.HasAnalysis);
+            return item.Kind!="lockin" || item.MeasurementChannels==null || Array.Exists(item.MeasurementChannels,m=>m!=null && m.Enabled);
+        }
+
+        private static bool NeedsPreparation(List<AnalysisOptions> plan)
+        {
+            AnalysisOptions data=plan[0];
+            return plan.Exists(Requested) || data.Coupling=="ac"
+                || (data.ChannelSettings!=null && Array.Exists(data.ChannelSettings,c=>c!=null && (c.Enabled || c.Coupling=="ac")))
+                || (data.VirtualChannels!=null && Array.Exists(data.VirtualChannels,v=>v!=null && v.Enabled));
         }
 
         private static AnalysisResult Analyze(SessionInfo session, AnalysisOptions options, string directory, CancellationToken cancel)
@@ -158,8 +172,8 @@ namespace Ni9239
                 if (original == null) continue;
                 AnalysisOptions item = CopyAnalysis(original);
                 item.Kind = (item.Kind ?? "data").Trim().ToLowerInvariant();
-                if (Array.IndexOf(new[] { "data", "stats", "filter", "fft", "lockin", "iq", "waveform" }, item.Kind) < 0)
-                    throw new ArgumentException("未知或已移除的分析类型：" + item.Kind + "。支持 data、stats、filter、fft、lockin、iq、waveform。");
+                if (Array.IndexOf(new[] { "data", "stats", "filter", "fft", "lockin", "waveform" }, item.Kind) < 0)
+                    throw new ArgumentException("未知或已移除的分析类型：" + item.Kind + "。支持 data、stats、filter、fft、lockin、waveform。");
                 int existing = -1;
                 for (int i = 0; i < plan.Count; i++) if (plan[i].Kind == item.Kind) { existing = i; break; }
                 if (existing >= 0) plan[existing] = item; else plan.Add(item);
@@ -212,15 +226,12 @@ namespace Ni9239
                 Kind = source.Kind, Coupling = source.Coupling, Channel = source.Channel, ReferenceChannel = source.ReferenceChannel,
                 ReferenceMode = source.ReferenceMode, Frequency = source.Frequency,
                 ReferencePhaseDegrees = source.ReferencePhaseDegrees, Tau = source.Tau,
-                IqBandwidthHz = source.IqBandwidthHz, IqOutputRateHz = source.IqOutputRateHz,
                 Filter = source.Filter, Cutoff = source.Cutoff, HighCutoff = source.HighCutoff, NotchQ = source.NotchQ,
                 FftSize = source.FftSize, StartSeconds = source.StartSeconds, EndSeconds = source.EndSeconds,
                 SearchFraction = source.SearchFraction, MaxPlotPoints = source.MaxPlotPoints,
                 MaxAnalysisSeconds = source.MaxAnalysisSeconds, StoreTimeSeriesCsv = source.StoreTimeSeriesCsv,
                 ChannelSettings = CopyChannels(source.ChannelSettings),
                 MeasurementChannels = CopyMeasurements(source.MeasurementChannels),
-                MetricChannels = source.MetricChannels == null ? new int[0] : (int[])source.MetricChannels.Clone(),
-                CouplingGraph = CouplingOptions.Copy(source.CouplingGraph),
                 VirtualChannels = VirtualChannelProgram.CopyDefinitions(source.VirtualChannels)
             };
         }
@@ -233,7 +244,7 @@ namespace Ni9239
             {
                 ChannelProcessingOptions item = source[i];
                 if (item != null) copy[i] = new ChannelProcessingOptions {
-                    Channel = item.Channel, Enabled = item.Enabled, Alias = item.Alias, Unit = item.Unit, Coupling = item.Coupling, Filter = item.Filter,
+                    Channel = item.Channel, Enabled = item.Enabled, TimeEnabled = item.TimeEnabled, StatsEnabled = item.StatsEnabled, PsdEnabled = item.PsdEnabled, TargetHz = item.TargetHz, Overlap = item.Overlap, SpectrumMode = item.SpectrumMode, Alias = item.Alias, Unit = item.Unit, Coupling = item.Coupling, Filter = item.Filter,
                     Cutoff = item.Cutoff, HighCutoff = item.HighCutoff, NotchQ = item.NotchQ, FftSize = item.FftSize,
                     FrequencyMinimum = item.FrequencyMinimum, FrequencyMaximum = item.FrequencyMaximum
                 };
@@ -252,7 +263,6 @@ namespace Ni9239
                     Channel = item.Channel, Enabled = item.Enabled, ReferenceMode = item.ReferenceMode, DisplayMode = item.DisplayMode,
                     ReferenceChannel = item.ReferenceChannel, Frequency = item.Frequency,
                     ReferencePhaseDegrees = item.ReferencePhaseDegrees, Tau = item.Tau,
-                    IqBandwidthHz = item.IqBandwidthHz, IqOutputRateHz = item.IqOutputRateHz,
                     StartSeconds = item.StartSeconds, EndSeconds = item.EndSeconds, SearchFraction = item.SearchFraction
                 };
             }

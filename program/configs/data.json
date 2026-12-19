@@ -7,7 +7,7 @@
   "ChannelSettings": [
     {
       "Channel": 0,
-      "Enabled": true,
+      "Enabled": false, "TimeEnabled": true, "PsdEnabled": true, "StatsEnabled": true, "SpectrumMode": "full",
       "Filter": "none",
       "Cutoff": 1000,
       "HighCutoff": 5000,
@@ -19,7 +19,7 @@
     },
     {
       "Channel": 1,
-      "Enabled": true,
+      "Enabled": false, "TimeEnabled": true, "PsdEnabled": true, "StatsEnabled": true, "SpectrumMode": "full",
       "Filter": "none",
       "Cutoff": 1000,
       "HighCutoff": 5000,
@@ -31,7 +31,7 @@
     },
     {
       "Channel": 2,
-      "Enabled": true,
+      "Enabled": false, "TimeEnabled": true, "PsdEnabled": true, "StatsEnabled": true, "SpectrumMode": "full",
       "Filter": "none",
       "Cutoff": 1000,
       "HighCutoff": 5000,
@@ -43,7 +43,7 @@
     },
     {
       "Channel": 3,
-      "Enabled": true,
+      "Enabled": false, "TimeEnabled": true, "PsdEnabled": true, "StatsEnabled": true, "SpectrumMode": "full",
       "Filter": "none",
       "Cutoff": 1000,
       "HighCutoff": 5000,

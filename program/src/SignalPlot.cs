@@ -29,6 +29,7 @@ namespace Ni9239
         private static readonly Color Muted = Color.FromArgb(107, 117, 132);
         private static readonly Color Grid = Color.FromArgb(235, 239, 244);
         public List<Curve> Curves = new List<Curve>();
+        public bool LogFrequency;
         public string XLabel = "时间 / s", YLabel = "电压 / V", Caption = "等待采集";
         public string RightYLabel { get; set; }
         public double Zoom = 1, Pan = 0;
@@ -308,6 +309,7 @@ namespace Ni9239
                         Automatic = !manualView && Zoom == 1 && Pan == 0 };
                     plotReady = plot.Width > 1 && plot.Height > 1;
                     AxisTicks xt = FitXTicks(g, numberFont, xmin, xmax, plot.Width, scale);
+                    if(LogFrequency){xt.Offset=0;xt.Exponent=0;for(int j=0;j<xt.Values.Count;j++)xt.Labels[j]=Math.Pow(10,xt.Values[j]).ToString("G7",Inv);}
 
                     if (showYTitle)
                     {
@@ -560,7 +562,7 @@ namespace Ni9239
                 new RectangleF(area.Left + 10 * scale, center - line, Math.Max(1, area.Width - 20 * scale), line),
                 StringAlignment.Center);
             if (area.Height > line * 3)
-                DrawText(g, hasCurves ? "请检查分析时段与有效性标记" : "开始采集，或打开短时记录后查看",
+                DrawText(g, hasCurves ? "请检查分析时段与有效性标记" : "开始采集，或打开记录后查看",
                     Font, Color.FromArgb(150, 159, 171),
                     new RectangleF(area.Left + 10 * scale, center + 5 * scale, Math.Max(1, area.Width - 20 * scale), line),
                     StringAlignment.Center);
@@ -627,7 +629,7 @@ namespace Ni9239
             double ymin, double ymax, double rightMin, double rightMax, float line, float scale)
         {
             double targetX = xmin + (cursor.X - plot.Left) * (xmax - xmin) / plot.Width;
-            string x = "x  " + targetX.ToString("G8", Inv);
+            string x = "x  " + (LogFrequency?Math.Pow(10,targetX):targetX).ToString("G10", Inv);
             string y = "y  " + (ymax - (cursor.Y - plot.Top) * (ymax - ymin) / plot.Height).ToString("G8", Inv);
             Curve nearest = null; int nearestIndex = -1; double nearestDistance = Double.PositiveInfinity;
             foreach (Curve curve in Curves)
@@ -646,7 +648,7 @@ namespace Ni9239
             }
             if (nearest != null)
             {
-                x = "x  " + nearest.X[nearestIndex].ToString("G8", Inv);
+                x = "x  " + (LogFrequency?Math.Pow(10,nearest.X[nearestIndex]):nearest.X[nearestIndex]).ToString("G10", Inv);
                 y = (nearest.Name ?? "y") + (nearest.RightAxis ? " · 右轴  " : "  ") + nearest.Y[nearestIndex].ToString("G8", Inv);
             }
             float width = Math.Min(plot.Width - 8 * scale, Math.Max(Measure(g, x, font).Width, Measure(g, y, font).Width) + 20 * scale);

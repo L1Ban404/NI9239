@@ -9,11 +9,10 @@ namespace Ni9239
     public sealed class MeasurementChannelOptions
     {
         public int Channel;
-        public bool Enabled = true;
+        public bool Enabled;
         public string ReferenceMode = "internal", DisplayMode = "quadrature";
         public int ReferenceChannel = 1;
         public double Frequency = 1000, ReferencePhaseDegrees = 0, Tau = 0;
-        public double IqBandwidthHz = 100, IqOutputRateHz = 1000;
         public double StartSeconds = 0, EndSeconds = 0, SearchFraction = .1;
     }
 
@@ -42,7 +41,6 @@ namespace Ni9239
                 ReferenceMode = (source.ReferenceMode ?? "internal").Trim().ToLowerInvariant(),
                 ReferenceChannel = source.ReferenceChannel, Frequency = source.Frequency,
                 ReferencePhaseDegrees = source.ReferencePhaseDegrees, Tau = source.Tau,
-                IqBandwidthHz = source.IqBandwidthHz, IqOutputRateHz = source.IqOutputRateHz,
                 StartSeconds = source.StartSeconds, EndSeconds = source.EndSeconds,
                 SearchFraction = source.SearchFraction, MaxPlotPoints = parent.MaxPlotPoints,
                 MaxAnalysisSeconds = parent.MaxAnalysisSeconds
@@ -51,7 +49,7 @@ namespace Ni9239
 
         private static void TagMeasurementSeries(AnalysisResult result, string kind, SessionInfo session, int channel)
         {
-            string[] quantities = kind == "lockin" ? new[] { "R", "X", "Y", "phase" } : new[] { "I", "Q", "envelope", "phase" };
+            string[] quantities = new[] { "R", "X", "Y", "phase" };
             for (int i = 0; i < result.Series.Count; i++)
             {
                 AnalysisSeries series = result.Series[i];
@@ -99,7 +97,7 @@ namespace Ni9239
                         throw new ArgumentException("所选时段超过 MaxAnalysisSeconds。");
                     temporary = Path.Combine(directory, ".channel_" + c.ToString(Inv) + "_" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(temporary);
-                    AnalysisResult channel = single.Kind == "lockin" ? RunLockIn(session, single, temporary, selectedFirst, selectedLast, dcOffsets, cancel) : RunIq(session, single, temporary, selectedFirst, selectedLast, dcOffsets, cancel);
+                    AnalysisResult channel = RunLockIn(session, single, temporary, selectedFirst, selectedLast, dcOffsets, cancel);
                     TagMeasurementSeries(channel, single.Kind, session, c); result.Series.AddRange(channel.Series);
                     foreach (string source in channel.OutputFiles)
                     {
@@ -112,7 +110,6 @@ namespace Ni9239
                     row["enabled"] = true; row["processingSucceeded"] = true;
                     row["inputBasis"] = session.DataBasis;
                     row["timeFilterPolicy"] = "shared coupling/channel filtering already applied once; this page performs only its independent demodulation and demodulation low-pass";
-                    if (single.Kind == "iq") row["validityPolicy"] = "startup/recovery outputs invalid; original input clipping conservatively invalidates the affected channel/window; formally saved samples are shared processed voltages";
                     row["count"] = selectedLast - selectedFirst;
                     bool valid = details != null && details.ContainsKey("validRows") && Convert.ToInt64(details["validRows"], CultureInfo.InvariantCulture) > 0;
                     row["valid"] = valid; row["status"] = valid ? "valid" : "no_valid_outputs";

@@ -8,11 +8,11 @@
     {"Name": "f2", "Expression": "(f1 + ai2) / 2", "Enabled": true}
   ],
   "ChannelSettings": [
-    {"Channel": 0, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 1, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 2, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 3, "Enabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 4, "Enabled": true, "Coupling": "ac", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
-    {"Channel": 5, "Enabled": true, "Coupling": "dc", "Filter": "lowpass", "Cutoff": 1000, "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100}
+    {"Channel": 0, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 1, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 2, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 3, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "dc", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 4, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "ac", "Filter": "none", "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100},
+    {"Channel": 5, "Enabled": true, "TimeEnabled": true, "StatsEnabled": true, "Coupling": "dc", "Filter": "lowpass", "Cutoff": 1000, "FftSize": 4096, "FrequencyMinimum": 1, "FrequencyMaximum": 100}
   ]
 }

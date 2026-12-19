@@ -12,7 +12,10 @@ namespace Ni9239
         public int Channel;
         // null means omitted by an older configuration; empty explicitly restores default.
         public string Alias, Unit;
-        public bool Enabled = true;
+        public bool Enabled, TimeEnabled, StatsEnabled, PsdEnabled;
+        public double TargetHz, Overlap=.5;
+        public string SpectrumMode="full";
+        public bool HasAnalysis { get { return TimeEnabled || StatsEnabled || PsdEnabled; } }
         public string Coupling = "";
         public string Filter = "none";
         public double Cutoff = 1000, HighCutoff = 5000, NotchQ = 30;
@@ -22,45 +25,7 @@ namespace Ni9239
 
     public static class FftResolution
     {
-        public const int MinimumSize = 64, MaximumSize = 1048576;
-
-        private static int Limit(long availableSamples)
-        {
-            if (availableSamples <= 0) return MaximumSize;
-            int limit = MinimumSize;
-            while (limit < MaximumSize && (long)limit * 2 <= availableSamples) limit *= 2;
-            return limit;
-        }
-
-        public static int FromSize(int requested, long availableSamples)
-        {
-            int limit = Limit(availableSamples), lower = MinimumSize;
-            while (lower < limit && lower * 2 <= requested) lower *= 2;
-            int upper = Math.Min(limit, lower * 2);
-            return Math.Abs((long)requested - lower) <= Math.Abs((long)requested - upper) ? lower : upper;
-        }
-
-        public static int FromResolution(double rate, double requestedHz, long availableSamples)
-        {
-            if (!AnalysisEngine.Finite(rate) || rate <= 0 || !AnalysisEngine.Finite(requestedHz) || requestedHz <= 0)
-                throw new ArgumentException("采样率和目标频率分辨率必须为正数。");
-            int limit = Limit(availableSamples), chosen = MinimumSize;
-            double distance = Double.PositiveInfinity;
-            for (int size = MinimumSize; size <= limit; size *= 2)
-            {
-                double current = Math.Abs(rate / size - requestedHz);
-                if (current < distance) { chosen = size; distance = current; }
-                if (size == MaximumSize) break;
-            }
-            return chosen;
-        }
-
-        public static double ActualHz(double rate, int size)
-        {
-            if (!AnalysisEngine.Finite(rate) || rate <= 0 || size < MinimumSize || size > MaximumSize || (size & (size - 1)) != 0)
-                throw new ArgumentException("实际采样率或 FFT 点数无效。");
-            return rate / size;
-        }
+        public const int MinimumSize=64;
     }
 
     public static partial class AnalysisEngine
@@ -115,12 +80,6 @@ namespace Ni9239
             int channelCount = SessionIO.ChannelCount(session);
             ChannelProcessingOptions[] settings = DataChannels(options, channelCount);
             ChannelProcessingOptions[] applied = SignalProcessing.Channels(SignalProcessing.AppliedOptions(session), channelCount);
-            var required = new bool[channelCount];
-            if (options.MetricChannels != null) foreach (int c in options.MetricChannels)
-            {
-                if (c < 0 || c >= channelCount) throw new ArgumentException("耦合图请求了不存在的通道。");
-                required[c] = true;
-            }
             for (int c = 0; c < channelCount; c++)
             {
                 settings[c].Filter = applied[c].Enabled ? applied[c].Filter : "none";
@@ -130,24 +89,23 @@ namespace Ni9239
             }
             var statistics = new RunningStats[channelCount];
             var timePlots = new PlotBucket[channelCount];
-            var spectra = new StreamingWelch[channelCount];
+            var spectra = new Spectrum[channelCount];
             var spectrumErrors = new string[channelCount];
             var sizes = new int[channelCount];
-            bool[] captured = EnabledMask(session), enabled = new bool[channelCount], compute = new bool[channelCount];
+            bool[] captured = EnabledMask(session), enabled = new bool[channelCount];
             long bucketSize = Math.Max(1, (count + options.MaxPlotPoints / 2 - 1) / (options.MaxPlotPoints / 2));
             for (int c = 0; c < channelCount; c++)
             {
                 cancel.ThrowIfCancellationRequested();
-                enabled[c] = captured[c] && settings[c].Enabled;
-                compute[c] = captured[c] && (enabled[c] || required[c]);
+                enabled[c] = captured[c] && settings[c].HasAnalysis;
                 statistics[c] = new RunningStats();
-                if (enabled[c]) timePlots[c] = new PlotBucket(bucketSize);
-                sizes[c] = FftResolution.FromSize(settings[c].FftSize, count);
-                if (!compute[c]) continue;
+                if (enabled[c] && settings[c].TimeEnabled) timePlots[c] = new PlotBucket(bucketSize);
+                if (!enabled[c] || !settings[c].PsdEnabled) continue;
                 if (count < FftResolution.MinimumSize) spectrumErrors[c] = "至少需要 64 个真实样本才能计算频谱；未进行补零。";
-                else spectra[c] = new StreamingWelch(session.Rate, sizes[c]);
+                else { spectra[c] = new Spectrum(session.Rate,count,settings[c],settings.Count(x=>x.PsdEnabled)); sizes[c]=spectra[c].Size; }
             }
 
+            if(!enabled.Any(x=>x))return new AnalysisResult{Kind="data",Summary=BaseSummary(session,first,count)};
             string processedFile = Path.Combine(directory, "processed.csv");
             long processed = 0;
             using (StreamWriter writer = options.StoreTimeSeriesCsv ? Csv(processedFile) : null)
@@ -162,11 +120,11 @@ namespace Ni9239
                         if (writer != null) writer.Write(index.ToString(Inv) + "," + Number(time));
                         for (int c = 0; c < channelCount; c++)
                         {
-                            if (!compute[c]) continue;
+                            if (!enabled[c]) continue;
                             // Shared preprocessing has already applied coupling/filter exactly once.
                             double value = block.Data[n * block.Stride + c];
                             if (!Finite(value)) throw new InvalidDataException(SessionIO.ChannelLabel(session, c) + " 处理后数据出现非有限值。");
-                            statistics[c].Add(value);
+                            if(settings[c].StatsEnabled) statistics[c].Add(value);
                             if (timePlots[c] != null) timePlots[c].Add(time, value);
                             if (spectra[c] != null) spectra[c].Add(value, cancel);
                             if (writer != null && enabled[c]) writer.Write("," + Number(value));
@@ -178,13 +136,13 @@ namespace Ni9239
             if (processed != count) throw new InvalidDataException("处理的样本数量与所选时段不符。");
 
             var result = new AnalysisResult { Kind = "data" };
-            var rows = new List<object>(); var metricRows = new List<object>();
+            var rows = new List<object>();
             string statisticsFile = Path.Combine(directory, "statistics.csv"), spectrumFile = Path.Combine(directory, "spectrum.csv");
-            using (StreamWriter statsWriter = Csv(statisticsFile))
-            using (StreamWriter spectrumWriter = Csv(spectrumFile))
+            using (StreamWriter statsWriter = settings.Any(x=>x.StatsEnabled && captured[x.Channel]) ? Csv(statisticsFile):null)
+            using (StreamWriter spectrumWriter = spectra.Any(x=>x!=null) ? Csv(spectrumFile):null)
             {
-                statsWriter.WriteLine("channel,count,mean_V,rms_V,sample_stddev_V,min_V,max_V,peak_to_peak_V,filter,fft_size,resolution_Hz,segments,enabled,valid,frequency_Hz,frequency_valid,frequency_reason,frequency_status,frequency_min_Hz,frequency_max_Hz,alias,unit");
-                spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
+                if(statsWriter!=null) statsWriter.WriteLine("channel,count,mean_V,rms_V,sample_stddev_V,min_V,max_V,peak_to_peak_V,filter,fft_size,resolution_Hz,segments,enabled,valid,frequency_Hz,frequency_valid,frequency_reason,frequency_status,frequency_min_Hz,frequency_max_Hz,alias,unit");
+                if(spectrumWriter!=null) spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int c = 0; c < channelCount; c++)
                 {
                     cancel.ThrowIfCancellationRequested();
@@ -194,15 +152,17 @@ namespace Ni9239
                     metric["channel"] = c; metric["channelName"] = SessionIO.ChannelLabel(session, c);
                     ChannelMetadata.Tag(metric, session, c);
                     metric["filter"] = channel.Filter; metric["coupling"] = channel.Coupling;
-                    metric["captured"] = captured[c]; metric["enabled"] = compute[c]; metric["valid"] = compute[c] && accumulator.Count > 0;
+                    metric["captured"] = captured[c]; metric["enabled"] = enabled[c]; metric["valid"] = enabled[c] && accumulator.Count > 0;
                     metric["requestedFftSize"] = channel.FftSize; metric["fftSize"] = sizes[c];
-                    metric["resolutionHz"] = session.Rate / sizes[c]; metric["segments"] = 0;
+                    metric["resolutionHz"] = null; if(spectra[c]!=null) spectra[c].Describe(metric); metric["segments"] = 0;
                     metric["spectralCoveredSamples"] = 0L;
-                    SetTargetBandFrequency(metric, null, count, accumulator.Min, accumulator.Max, channel.FrequencyMinimum, channel.FrequencyMaximum);
-                    if (!compute[c])
+                    SetTargetBandFrequency(metric, null, count, 0, 1, channel.FrequencyMinimum, channel.FrequencyMaximum);
+                    if (!settings[c].StatsEnabled) foreach(string key in new[]{"meanV","rmsV","sampleStdDevV","minV","maxV","peakToPeakV"})metric[key]=null;
+                    if(!channel.PsdEnabled){metric["frequencyStatus"]="psd_disabled";metric["frequencyReason"]="频谱未开启。";}
+                    if (!enabled[c])
                     {
                         metric["frequencyStatus"] = captured[c] ? "analysis_disabled" : "channel_not_acquired";
-                        metric["frequencyReason"] = captured[c] ? "本通道未启用统计或耦合指标。" : "通道未参与采样。";
+                        metric["frequencyReason"] = captured[c] ? "本通道未启用分析。" : "通道未参与采样。";
                     }
                     metric["firstSampleIndex"] = first; metric["sampleCount"] = count;
                     if (spectrumErrors[c] != null) metric["spectrumError"] = spectrumErrors[c];
@@ -217,17 +177,16 @@ namespace Ni9239
                     if (spectra[c] != null)
                     {
                         WelchResult spectrum = spectra[c].Finish(); metric["segments"] = spectrum.Segments;
-                        metric["spectralCoveredSamples"] = spectrum.Segments > 0 ? sizes[c] + (long)(spectrum.Segments - 1) * (sizes[c] / 2) : 0;
-                        PlotBucket frequencyPlot = enabled[c] ? new PlotBucket(Math.Max(1, (spectrum.Frequency.Length + options.MaxPlotPoints / 2 - 1) / (options.MaxPlotPoints / 2))) : null;
+                        metric["spectralCoveredSamples"] = spectrum.Segments > 0 ? spectra[c].Covered(spectrum.Segments) : 0;
+                        var frequencyPlot = new PlotBucket(1);
                         for (int k = 0; k < spectrum.Frequency.Length; k++)
                         {
-                            if (!enabled[c]) continue;
+                            if ((k & 4095)==0) cancel.ThrowIfCancellationRequested(); if (spectrum.Frequency[k]>channel.FrequencyMaximum || spectrum.Frequency[k]<channel.FrequencyMinimum) continue;
                             double db = 10 * Math.Log10(Math.Max(1e-30, spectrum.Pxx[k]));
                             spectrumWriter.WriteLine(SessionIO.ChannelLabel(session, c) + "," + Number(spectrum.Frequency[k]) + "," + Number(spectrum.Pxx[k]) + "," + Number(db) + "," + DataCsvText(alias) + "," + DataCsvText(unit) + "," + DataCsvText(ChannelMetadata.PsdUnit(unit)));
                             frequencyPlot.Add(spectrum.Frequency[k], db);
                         }
-                        SetTargetBandFrequency(metric, spectrum, count, accumulator.Min, accumulator.Max, channel.FrequencyMinimum, channel.FrequencyMaximum);
-                        if (frequencyPlot != null)
+                        SetTargetBandFrequency(metric, spectrum, count, spectra[c].Minimum, spectra[c].Maximum, channel.FrequencyMinimum, channel.FrequencyMaximum);
                         {
                             frequencyPlot.Flush();
                             result.Series.Add(new AnalysisSeries { Name = alias + " Welch PSD", Domain = "frequency", Channel = c,
@@ -235,9 +194,9 @@ namespace Ni9239
                                 XLabel = "频率 / Hz", YLabel = ChannelMetadata.PsdLabel(unit), X = frequencyPlot.X.ToArray(), Y = frequencyPlot.Y.ToArray() });
                         }
                     }
-                    if (compute[c]) metricRows.Add(metric);
+
                     Dictionary<string, object> row = new Dictionary<string, object>(metric);
-                    row["enabled"] = enabled[c]; row["valid"] = enabled[c] && accumulator.Count > 0;
+                    row["enabled"] = enabled[c]; row["valid"] = enabled[c] && (accumulator.Count>0 || timePlots[c]!=null || spectra[c]!=null);
                     row["frequencyMinimumHz"] = channel.FrequencyMinimum; row["frequencyMaximumHz"] = channel.FrequencyMaximum;
                     row["cutoffHz"] = channel.Cutoff; row["highCutoffHz"] = channel.HighCutoff; row["notchQ"] = channel.NotchQ;
                     if (!enabled[c])
@@ -246,28 +205,28 @@ namespace Ni9239
                         row["count"] = 0L; row["status"] = captured[c] ? "analysis_disabled" : "disabled_not_acquired";
                         row["fftSize"] = row["resolutionHz"] = null; row["segments"] = 0; row["frequencyValid"] = false;
                         row["frequencyStatus"] = captured[c] ? "analysis_disabled" : "channel_not_acquired";
-                        row["frequencyReason"] = captured[c] ? "本通道未启用数据分析；耦合指标另见 couplingMetrics。" : "通道未参与采样。";
+                        row["frequencyReason"] = captured[c] ? "本通道未启用数据分析。" : "通道未参与采样。";
                         rows.Add(row); continue;
                     }
                     rows.Add(row);
+                    if(!channel.StatsEnabled) continue;
                     statsWriter.Write(SessionIO.ChannelLabel(session, c) + "," + accumulator.Count.ToString(Inv));
                     statsWriter.Write("," + Number(accumulator.Mean) + "," + Number(accumulator.Rms) + "," + Number(accumulator.StdDev) + "," + Number(accumulator.Min) + "," + Number(accumulator.Max) + "," + Number(accumulator.Max - accumulator.Min));
-                    statsWriter.Write("," + channel.Filter + "," + sizes[c].ToString(Inv) + "," + Number(session.Rate / sizes[c]) + "," + Convert.ToString(row["segments"], Inv) + ",1,1");
+                    statsWriter.Write("," + channel.Filter + "," + sizes[c].ToString(Inv) + "," + Convert.ToString(metric["resolutionHz"],Inv) + "," + Convert.ToString(row["segments"], Inv) + ",1,1");
                     statsWriter.WriteLine("," + (row["frequencyHz"] == null ? "" : Number(Convert.ToDouble(row["frequencyHz"], Inv))) + "," + (Convert.ToBoolean(row["frequencyValid"], Inv) ? "1" : "0") +
                         "," + DataCsvText(Convert.ToString(row["frequencyReason"], Inv)) + "," + Convert.ToString(row["frequencyStatus"], Inv) + "," + Number(channel.FrequencyMinimum) + "," + Number(channel.FrequencyMaximum) + "," + DataCsvText(alias) + "," + DataCsvText(unit));
                 }
             }
             var summary = BaseSummary(session, first, count);
-            summary["channels"] = rows; summary["couplingMetrics"] = metricRows; summary["filter"] = "per-channel";
-            summary["processingOrder"] = "shared complete-window coupling and per-channel filter once -> interval selection -> enabled time waveform/statistics/PSD and requested coupling scalar metrics";
+            summary["channels"] = rows;  summary["filter"] = "per-channel";
+            summary["processingOrder"] = "shared complete-window coupling and per-channel filter once -> interval selection -> enabled time waveform/statistics/PSD";
             summary["filterPolicy"] = "reads shared processed samples; no second filtering; full-window filter state continuous across blocks; startup transient included when selected";
-            summary["spectrumPolicy"] = "Welch PSD after channel filtering; periodic Hann; 50% overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
+            summary["spectrumPolicy"] = "Welch PSD after channel filtering; periodic Hann; configurable overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
             summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv and statistics use all selected samples/bins";
             summary["frequencyPolicy"] = TargetBandFrequencyPolicy;
-            summary["couplingMetricPolicy"] = "requested metric channels are computed in the same scan independently of data-page enable flags; hidden channels produce no data-page plots/CSV; frequency uses the same channel target-band Welch peak and validity/reason as channel statistics";
             summary["timeSeriesCsvExported"] = options.StoreTimeSeriesCsv;
-            summary["enablePolicy"] = "disabled data-analysis channels produce no plots/statistics/spectrum CSV; their shared filter is bypassed; requested coupling scalar summaries remain available";
-            result.Summary = summary; result.OutputFiles = options.StoreTimeSeriesCsv ? new[] { processedFile, statisticsFile, spectrumFile } : new[] { statisticsFile, spectrumFile };
+            summary["enablePolicy"] = "disabled data-analysis channels produce no plots/statistics/spectrum CSV; their shared filter is bypassed";
+            result.Summary = summary; result.OutputFiles = new[]{options.StoreTimeSeriesCsv?processedFile:null,settings.Any(x=>x.StatsEnabled && captured[x.Channel])?statisticsFile:null,spectra.Any(x=>x!=null)?spectrumFile:null}.Where(x=>x!=null).ToArray();
             return result;
         }
     }

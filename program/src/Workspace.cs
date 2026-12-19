@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -139,10 +140,10 @@ namespace Ni9239
         public static string Save(SessionInfo session, string format, string destinationRoot,
             IDictionary<string, AnalysisOptions> configurations, object acquisitionConfiguration,
             IDictionary<string, AnalysisResult> results, IDictionary<string, string> attachments,
-            CancellationToken cancel, Action<CaptureProgress> progress)
+            CancellationToken cancel, Action<CaptureProgress> progress, Func<string[],bool> confirm = null)
         {
             if (session == null || session.ProcessingApplied)
-                return SavePrepared(session, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress);
+                return SavePrepared(session, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress, confirm);
             AnalysisOptions processing;
             if (configurations == null || !configurations.TryGetValue("data", out processing) || processing == null)
                 processing = new AnalysisOptions { Kind = "data" };
@@ -150,14 +151,14 @@ namespace Ni9239
             {
                 if (progress != null) progress(new CaptureProgress { State = "preparing_processed_data", Samples = 0, Rate = session.Rate });
                 SessionInfo prepared = SignalProcessing.Prepare(session, processing, workspace.CreateOutputRoot("processed"), cancel);
-                return SavePrepared(prepared, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress);
+                return SavePrepared(prepared, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress, confirm);
             }
         }
 
         private static string SavePrepared(SessionInfo session, string format, string destinationRoot,
             IDictionary<string, AnalysisOptions> configurations, object acquisitionConfiguration,
             IDictionary<string, AnalysisResult> results, IDictionary<string, string> attachments,
-            CancellationToken cancel, Action<CaptureProgress> progress)
+            CancellationToken cancel, Action<CaptureProgress> progress, Func<string[],bool> confirm = null)
         {
             if (String.IsNullOrWhiteSpace(destinationRoot)) throw new ArgumentException("请选择保存位置。");
             string destination = Path.GetFullPath(destinationRoot);
@@ -171,96 +172,93 @@ namespace Ni9239
                 session.DataFiles == null || session.SegmentBytes < 128)) throw new InvalidDataException("采集会话的采样率、样本数量或文件信息无效。");
             if (session != null) SessionIO.NormalizeSessionChannels(session);
             cancel.ThrowIfCancellationRequested();
-            string directory = SessionIO.NewDirectory(destination, "experiment");
-            string manifestPath = Path.Combine(directory, "workspace.json");
-            var manifest = new Dictionary<string, object> {
-                { "schemaVersion", 1 }, { "state", "saving" }, { "createdUtc", DateTime.UtcNow.ToString("o", Inv) },
-                { "mode", session == null ? "configuration" : session.Mode }, { "dataSession", null }, { "rawSession", null },
-                { "sourceState", session == null ? null : session.State }, { "sourceError", session == null ? null : session.Error },
-                { "sourceRecovered", session != null && session.Recovered }, { "dataFormat", session == null ? null : format },
-                { "dataBasis", session == null ? null : session.DataBasis }, { "processingApplied", session != null && session.ProcessingApplied },
-                { "channelDescriptions", session == null ? null : ChannelMetadata.Snapshot(session) },
-                { "numericBasis", ChannelMetadata.NumericBasis }, { "legacyVoltageFieldPolicy", ChannelMetadata.LegacyVoltageFieldPolicy }
-            };
-            var state = new SaveProgress(progress, session == null ? 0 : session.Rate);
+
+            Directory.CreateDirectory(destination);
+            string stage=Path.Combine(destination,".ni9239-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            var state=new SaveProgress(progress,session==null?0:session.Rate);
+            var previous=new Dictionary<string,string>();
+            var installed=new List<string>();
+            bool keep=false;
             try
             {
-                WriteJson(manifestPath, manifest);
-                SessionInfo saved = null;
-                if (session != null)
+                SessionInfo saved=session==null?null:SaveData(session,format,stage,cancel,state);
+                if(saved!=null)
                 {
-                    manifest["dataSession"] = "data/session.json";
-                    // The legacy key is an alias for the same processed payload, never a second measured-voltage copy.
-                    manifest["rawSession"] = "data/session.json";
-                    saved = SaveData(session, format, Path.Combine(directory, "data"), cancel, state);
-                    manifest["sampleCount"] = saved.SampleCount;
-                    manifest["actualSampleRateHz"] = saved.Rate;
-                }
-                cancel.ThrowIfCancellationRequested();
-                state.Report("saving_configuration", true);
-                string configDirectory = Path.Combine(directory, "configs"); Directory.CreateDirectory(configDirectory);
-                WriteJson(Path.Combine(configDirectory, "acquisition.json"), acquisitionConfiguration);
-                var configFiles = new Dictionary<string, string>();
-                var analysisStatus = new Dictionary<string, string>();
-                if (configurations != null) foreach (KeyValuePair<string, AnalysisOptions> pair in configurations)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    string key = SafeKey(pair.Key);
-                    WriteJson(Path.Combine(configDirectory, key + ".json"), pair.Value);
-                    configFiles[key] = "configs/" + key + ".json";
-                    analysisStatus[key] = session != null && session.Mode == "long" ? "disabled_long" : "not_computed";
-                }
-                manifest["acquisitionConfiguration"] = "configs/acquisition.json";
-                manifest["analysisConfigurations"] = configFiles;
-                var analysisFiles = new Dictionary<string, string[]>();
-                var figureFiles = new Dictionary<string, string>();
-                // Long sessions save only the common processed voltage stream, without measurement analysis.
-                bool hasSampling = session != null && session.Mode == "short";
-                bool hasCoupling = results != null && results.ContainsKey("coupling") && results["coupling"] != null;
-                if (hasSampling || hasCoupling)
-                {
-                    if (results != null) foreach (KeyValuePair<string, AnalysisResult> pair in results)
+                    for(int i=0;i<saved.DataFiles.Length;i++)
                     {
-                        cancel.ThrowIfCancellationRequested();
-                        if (pair.Value == null) continue;
-                        string key = SafeKey(pair.Key);
-                        if (!hasSampling && key != "coupling") continue;
-                        AnalysisOptions options = null;
-                        if (configurations != null) configurations.TryGetValue(pair.Key, out options);
-                        analysisFiles[key] = SaveAnalysis(pair.Value, key, options, key == "coupling" ? null : saved, directory, cancel, state);
-                        analysisStatus[key] = "computed";
+                        string name="waveform"+(saved.DataFiles.Length==1?"":"_"+(i+1).ToString("D4"))+"."+format;
+                        File.Move(Path.Combine(stage,saved.DataFiles[i]),Path.Combine(stage,name));
+                        saved.DataFiles[i]=name; saved.Segments[i].File=name;
                     }
-                    if (attachments != null && attachments.Count > 0)
+                    saved.Directory=destination;
+                    WriteJson(Path.Combine(stage,"session.json"),saved);
+                }
+                var summaries=new Dictionary<string,object>();
+                if(saved!=null && results!=null)foreach(var pair in results)
+                {
+                    if(pair.Value==null)continue;
+                    summaries[pair.Key]=pair.Value.Summary;
+                    foreach(string file in pair.Value.OutputFiles)
                     {
-                        string figures = Path.Combine(directory, "figures"); Directory.CreateDirectory(figures);
-                        foreach (KeyValuePair<string, string> pair in attachments)
+                        string name=Path.GetFileName(file);
+                        if(name=="statistics.csv"||name=="spectrum.csv")
+                            CopyFile(file,Path.Combine(stage,name),cancel,state);
+                        else if(name.EndsWith("_lockin.csv",StringComparison.Ordinal))
                         {
-                            cancel.ThrowIfCancellationRequested();
-                            string name = SafeFileName(pair.Key);
-                            if (!hasSampling && name != "coupling.png") continue;
-                            if (!String.Equals(Path.GetExtension(name), ".png", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("曲线附件必须为 PNG。");
-                            CopyFile(pair.Value, Path.Combine(figures, name), cancel, state);
-                            figureFiles[name] = "figures/" + name;
+                            string target=Path.Combine(stage,"lockin.csv");
+                            bool append=File.Exists(target);
+                            using(var input=new StreamReader(file))
+                            using(var output=new StreamWriter(target,append,new UTF8Encoding(false)))
+                            {
+                                string header=input.ReadLine();
+                                if(!append)output.WriteLine("channel,"+header);
+                                string line;
+                                while((line=input.ReadLine())!=null)
+                                {
+                                    cancel.ThrowIfCancellationRequested();
+                                    output.WriteLine(name.Split('_')[0]+","+line);
+                                }
+                            }
                         }
                     }
                 }
-                manifest["analysisStatus"] = analysisStatus;
-                manifest["analysisFiles"] = analysisFiles;
-                manifest["figures"] = figureFiles;
-                cancel.ThrowIfCancellationRequested();
-                manifest["state"] = "completed";
-                manifest["savedUtc"] = DateTime.UtcNow.ToString("o", Inv);
-                WriteJson(manifestPath, manifest);
-                state.Report("saved", true);
-                return directory;
+                if(saved!=null && attachments!=null)foreach(var image in attachments)
+                    CopyFile(image.Value,Path.Combine(stage,SafeFileName(image.Key)),cancel,state);
+                WriteJson(Path.Combine(stage,"config.json"),new {schemaVersion=2,acquisition=acquisitionConfiguration,analyses=configurations,summaries=summaries});
+                var paths=Directory.GetFiles(stage).OrderBy(p=>Path.GetFileName(p)=="session.json").ToArray();
+                var conflicts=paths.Select(p=>Path.Combine(destination,Path.GetFileName(p))).Where(File.Exists).ToArray();
+                if(conflicts.Length>0 && (confirm==null||!confirm(conflicts)))throw new OperationCanceledException("已取消覆盖。");
+                try
+                {
+                    foreach(string path in paths)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        string target=Path.Combine(destination,Path.GetFileName(path));
+                        if(conflicts.Contains(target))
+                        {
+                            string backup=path+".old";
+                            File.Move(target,backup);previous.Add(target,backup);
+                        }
+                        File.Move(path,target);installed.Add(target);
+                    }
+                }
+                catch
+                {
+                    keep=true;
+                    foreach(string path in installed)File.Delete(path);
+                    foreach(var pair in previous)File.Move(pair.Value,pair.Key);
+                    keep=false;throw;
+                }
+                return destination;
             }
-            catch (Exception error)
+            finally
             {
-                manifest["state"] = error is OperationCanceledException ? "cancelled" : "failed";
-                manifest["error"] = error.Message;
-                manifest["endedUtc"] = DateTime.UtcNow.ToString("o", Inv);
-                try { WriteJson(manifestPath, manifest); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                throw;
+                if(!keep)
+                {
+                    foreach(string path in Directory.GetFiles(stage))File.Delete(path);
+                    Directory.Delete(stage);
+                }
             }
         }
 
@@ -306,78 +304,6 @@ namespace Ni9239
                 SessionIO.Save(output);
             }
             return output;
-        }
-
-        private static string[] SaveAnalysis(AnalysisResult result, string key, AnalysisOptions options, SessionInfo raw,
-            string root, CancellationToken cancel, SaveProgress progress)
-        {
-            string directory = Path.Combine(Path.Combine(root, "analysis"), key); Directory.CreateDirectory(directory);
-            var relative = new List<string>();
-            var absolute = new List<string>();
-            var seenSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, object> envelope = null;
-            if (result.OutputFiles != null) foreach (string source in result.OutputFiles)
-            {
-                cancel.ThrowIfCancellationRequested();
-                string full = Path.GetFullPath(source);
-                if (!seenSources.Add(full)) continue;
-                string name = SafeFileName(Path.GetFileName(full));
-                if (String.Equals(name, "analysis.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    envelope = Json().Deserialize<Dictionary<string, object>>(File.ReadAllText(full, Encoding.UTF8));
-                    continue;
-                }
-                string targetName = name; int number = 2;
-                while (!usedNames.Add(targetName)) targetName = (number++).ToString("D2", Inv) + "_" + name;
-                string target = Path.Combine(directory, targetName);
-                CopyFile(full, target, cancel, progress);
-                relative.Add("analysis/" + key + "/" + targetName); absolute.Add(target);
-            }
-            // A displayed interval may have no pre-existing analysis file. Export those exact displayed points.
-            if (absolute.Count == 0 && result.Series != null)
-            {
-                for (int seriesIndex = 0; seriesIndex < result.Series.Count; seriesIndex++)
-                {
-                    AnalysisSeries series = result.Series[seriesIndex];
-                    if (series == null || series.X == null || series.Y == null) continue;
-                    string name = "displayed_series_" + (seriesIndex + 1).ToString(Inv) + ".csv";
-                    string target = Path.Combine(directory, name);
-                    using (StreamWriter writer = new StreamWriter(target, false, new UTF8Encoding(true), 65536))
-                    {
-                        writer.WriteLine("x,y");
-                        int count = Math.Min(series.X.Length, series.Y.Length);
-                        for (int index = 0; index < count; index++)
-                        {
-                            if ((index & 1023) == 0) cancel.ThrowIfCancellationRequested();
-                            if (Finite(series.X[index])) writer.Write(series.X[index].ToString("R", Inv));
-                            writer.Write(',');
-                            if (Finite(series.Y[index])) writer.Write(series.Y[index].ToString("R", Inv));
-                            writer.WriteLine();
-                        }
-                    }
-                    progress.Bytes += new FileInfo(target).Length;
-                    relative.Add("analysis/" + key + "/" + name); absolute.Add(target);
-                }
-            }
-            if (envelope == null) envelope = new Dictionary<string, object> {
-                { "kind", result.Kind }, { "summary", result.Summary }, { "options", options },
-                { "createdUtc", DateTime.UtcNow.ToString("o", Inv) }
-            };
-            envelope["sourceSession"] = raw == null ? null : raw.Directory;
-            envelope["outputFiles"] = absolute.ToArray();
-            envelope["savedUtc"] = DateTime.UtcNow.ToString("o", Inv);
-            if (result.Series != null)
-            {
-                var descriptions = new List<object>();
-                foreach (AnalysisSeries series in result.Series) if (series != null)
-                    descriptions.Add(new { name = series.Name, xLabel = series.XLabel, yLabel = series.YLabel });
-                envelope["displayedSeries"] = descriptions;
-            }
-            WriteJson(Path.Combine(directory, "analysis.json"), envelope);
-            relative.Add("analysis/" + key + "/analysis.json");
-            progress.Report("saving_analysis", true);
-            return relative.ToArray();
         }
 
         private static string SafeFileName(string name)
