@@ -10,9 +10,12 @@ namespace Ni9239
     {
         public int Channel;
         public bool Enabled;
-        public string ReferenceMode = "internal", DisplayMode = "quadrature";
+        public string ReferenceMode = "internal", DisplayMode = "convergence";
         public int ReferenceChannel = 1;
-        public double Frequency = 1000, ReferencePhaseDegrees = 0, Tau = 0;
+        public string Method = "fixed";
+        public double SearchHz = .01, DriftHz = .01, SegmentSeconds, TrackingSeconds;
+        public bool Diagnose;
+        public double Frequency = 10, ReferencePhaseDegrees = 0, Tau = 0;
         public double StartSeconds = 0, EndSeconds = 0, SearchFraction = .1;
     }
 
@@ -38,7 +41,7 @@ namespace Ni9239
             return new AnalysisOptions {
                 Kind = parent.Kind, Coupling = parent.Coupling, Channel = source.Channel,
                 VirtualChannels = parent.VirtualChannels,
-                ReferenceMode = (source.ReferenceMode ?? "internal").Trim().ToLowerInvariant(),
+                ReferenceMode = source.Method=="external"?"external":(source.ReferenceMode ?? "internal").Trim().ToLowerInvariant(),
                 ReferenceChannel = source.ReferenceChannel, Frequency = source.Frequency,
                 ReferencePhaseDegrees = source.ReferencePhaseDegrees, Tau = source.Tau,
                 StartSeconds = source.StartSeconds, EndSeconds = source.EndSeconds,
@@ -54,7 +57,7 @@ namespace Ni9239
             {
                 AnalysisSeries series = result.Series[i];
                 series.Channel = channel; series.Domain = "time";
-                series.Quantity = i < quantities.Length ? quantities[i] : "";
+                if (String.IsNullOrEmpty(series.Quantity)) series.Quantity = i < quantities.Length ? quantities[i] : "";
                 ChannelMetadata.TagSeries(series, session, channel);
                 series.Name = ChannelMetadata.Name(session, channel) + " · " + series.Name;
             }
@@ -97,7 +100,7 @@ namespace Ni9239
                         throw new ArgumentException("所选时段超过 MaxAnalysisSeconds。");
                     temporary = Path.Combine(directory, ".channel_" + c.ToString(Inv) + "_" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(temporary);
-                    AnalysisResult channel = RunLockIn(session, single, temporary, selectedFirst, selectedLast, dcOffsets, cancel);
+                    AnalysisResult channel = MeasureTone(session, setting, single, temporary, selectedFirst, selectedLast, cancel);
                     TagMeasurementSeries(channel, single.Kind, session, c); result.Series.AddRange(channel.Series);
                     foreach (string source in channel.OutputFiles)
                     {
@@ -109,10 +112,10 @@ namespace Ni9239
                     if (details != null) foreach (KeyValuePair<string, object> detail in details) row[detail.Key] = detail.Value;
                     row["enabled"] = true; row["processingSucceeded"] = true;
                     row["inputBasis"] = session.DataBasis;
-                    row["timeFilterPolicy"] = "shared coupling/channel filtering already applied once; this page performs only its independent demodulation and demodulation low-pass";
+                    row["timeFilterPolicy"] = "shared coupling/channel filtering already applied once; streaming tone fit";
                     row["count"] = selectedLast - selectedFirst;
                     bool valid = details != null && details.ContainsKey("validRows") && Convert.ToInt64(details["validRows"], CultureInfo.InvariantCulture) > 0;
-                    row["valid"] = valid; row["status"] = valid ? "valid" : "no_valid_outputs";
+                    row["valid"] = valid; row["status"] = row["quality"];
                     row["frequencyHz"] = single.Frequency; row["referencePhaseDegrees"] = single.ReferencePhaseDegrees;
                     row["referenceChannel"] = single.ReferenceChannel; row["searchFraction"] = single.SearchFraction;
                     processedCount++; if (valid) validCount++;
@@ -126,6 +129,18 @@ namespace Ni9239
                         foreach (string file in Directory.GetFiles(temporary)) File.Delete(file);
                         Directory.Delete(temporary);
                     }
+                }
+                if (row.ContainsKey("error"))
+                {
+                    string path=Path.Combine(directory,SessionIO.ChannelLabel(session,c)+"_lockin.csv");
+                    var cells=new string[ToneHeader.Split(',').Length];
+                    cells[0]="summary";cells[1]=ChannelMetadata.CsvText(setting.Method??"");
+                    cells[5]=Cell(setting.Frequency);cells[15]="测量无效";
+                    cells[16]=ChannelMetadata.CsvText(Convert.ToString(row["error"],Inv));
+                    cells[18]=ChannelMetadata.CsvText(ChannelMetadata.Unit(session,c));
+                    cells[19]=ChannelMetadata.CsvText(ChannelMetadata.Name(session,c));
+                    using(var writer=Csv(path)){writer.WriteLine(ToneHeader);writer.WriteLine(String.Join(",",cells));}
+                    files.Add(path);
                 }
                 rows.Add(row);
             }

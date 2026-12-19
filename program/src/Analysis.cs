@@ -115,6 +115,7 @@ namespace Ni9239
             {
                 ChannelMetadata.TagSeries(series, session, series.Channel);
                 if (series.Domain == "frequency") series.YLabel = ChannelMetadata.PsdLabel(series.Unit);
+                else if (series.Quantity == "drift") series.YLabel = "频偏 / Hz";
                 else if (series.Quantity == "phase") series.YLabel = "相位 / °";
                 else if (kind == "lockin") series.YLabel = "有效值 / " + ChannelMetadata.UnitText(series.Unit);
                 else series.YLabel = "信号 / " + ChannelMetadata.UnitText(series.Unit);

@@ -9,8 +9,100 @@ class Regression
 {
     static void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);}
     static void Main(string[] args){try{Run(args);}catch(Exception e){Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1;}}
+    static Dictionary<string,object> Tone(string mode,double f,double offset,double span,double angle,
+        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false)
+    {
+        string dir=Path.Combine(Path.GetTempPath(),"ni-tone-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var s=new SessionInfo{Directory=dir,Source="hardware",Device="synthetic-test-fixture",Rate=rate,RateRequested=rate,Format="bin",ProcessingApplied=true,
+            EnabledChannels=new[]{true,mode=="external",false,false}};
+        try
+        {
+            Random random=new Random(seed);
+            using(var writer=new SessionWriter(s))
+            {
+                int length=rate*seconds;
+                for(int n=0;n<length;n+=2048)
+                {
+                    int size=Math.Min(2048,length-n);
+                    var data=new double[size*4];
+                    for(int i=0;i<size;i++)
+                    {
+                        double t=(n+i)/(double)rate,phi=2*Math.PI*t*(f+offset+span*.5*(t/seconds-1));
+                        if(randomPhase)phi+=new Random(100+(int)(t/2)).NextDouble()*Math.PI*2;
+                        else if(mode=="power")phi+=Math.PI*((int)(t/2)%2);
+                        data[4*i]=.23+amplitude*Math.Cos(phi+angle)+noise*(random.NextDouble()-.5);
+                        if(neighbor)data[4*i]+=.009*Math.Cos(2*Math.PI*(f+.016)*t);
+                        data[4*i+1]=lost||dropout && t>=10 && t<20?0:Math.Cos(phi);
+                    }
+                    writer.Write(new SampleBlock{Data=data,Stride=4,Count=size,Rate=rate,StartIndex=n});
+                }
+            }
+            var options=new MeasurementChannelOptions{Enabled=true,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
+                SearchHz=.02,DriftHz=.02,SegmentSeconds=mode=="power"?2:0,Diagnose=true};
+            var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{options}},
+                Path.Combine(dir,"out"),CancellationToken.None);
+            var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)result.Summary)["channels"])[0];
+            if(row.ContainsKey("error"))throw new Exception(row["error"].ToString());
+            if(result.Series.Count!=4)throw new Exception("series");
+            if(!File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().StartsWith("summary,"))throw new Exception("summary row");
+            return row;
+        }
+        finally{Directory.Delete(dir,true);}
+    }
+    static void Tones()
+    {
+        foreach(double f in new double[]{1,10,50,100,13.123456789})
+        {
+            var r=Tone("fixed",f,0,0,1.2,30,1024);
+            Check(Math.Abs((double)r["rms"]*Math.Sqrt(2)-.01)<1e-11,"fixed "+f);
+        }
+        foreach(double angle in new[]{0,Math.PI/2,Math.PI})
+        {
+            var r=Tone("external",10,.003,.006,angle,30,1024);
+            Check(Math.Abs((double)r["peak"]-.01)<1e-7 && Math.Abs(Math.Cos((double)r["phaseDegrees"]*Math.PI/180-angle)-1)<1e-6,"reference "+angle);
+        }
+        var lost=Tone("external",10,0,0,0,30,1024,lost:true);
+        Check(lost["rms"]==null && (double)lost["effectiveSeconds"]==0,"reference lost");
+        var multi=Tone("search",50,0,0,0,300,512,neighbor:true);
+        Check(multi["warning"].ToString().Contains("多个候选峰"),"neighbor warning");
+        var varying=Tone("power",10,0,0,0,30,512,randomPhase:true);
+        Check(Math.Abs((double)varying["peak"]-.01)<1e-8,"random phase per segment");
+        var gap=Tone("external",10,0,0,0,30,1024,dropout:true);
+        Check((int)gap["lostWindows"]>0 && (double)gap["effectiveSeconds"]<21,"reference gap");
+        var power=Tone("power",10,0,0,0,30,1024);
+        Check(Math.Abs((double)power["peak"]-.01)<1e-8 && power["phaseDegrees"]==null,"phase reversals");
+        foreach(double span in new[]{0,.012,-.012})
+        {
+            var r=Tone(span==0?"search":"linear",10,.003417,span,.4,300,512);
+            Console.WriteLine("found "+r["fitHz"]+" drift "+r["driftHzPerSecond"]+" peak "+r["peak"]);
+            Check(Math.Abs((double)r["peak"]-.01)<1e-6 && Math.Abs((double)r["fitHz"]-10.003417)<1e-5,"offset and drift "+span);
+        }
+        foreach(string mode in new[]{"fixed","search","linear","power"})
+        {
+            int fp=0,det=0,negative=0;double avg=0;
+            for(int j=0;j<24;j++)
+            {
+                var blank=Tone(mode,10,0,0,0,30,512,.1,0,j);
+                if(blank["quality"].ToString().StartsWith("检出"))fp++;
+                if((double)blank["netPower"]<0){negative++;if(mode=="power" && blank["rms"]!=null)throw new Exception("negative net");}
+                var weak=Tone(mode,10,0,0,1,30,512,.1,.01,j);
+                if(weak["quality"].ToString().StartsWith("检出"))det++;
+                avg+=Convert.ToDouble(weak["peak"])/24;
+            }
+            Check(fp<=2 && det>=18 && Math.Abs(avg-.01)<.001 && (mode!="power"||negative>0),
+                mode+" weak: detected "+det+"/24, false "+fp+"/24, mean peak "+avg);
+        }
+        if(Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1")
+        {
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            var r=Tone("linear",10,.003417,.012,.4,1800,50000);
+            Check(Math.Abs((double)r["peak"]-.01)<1e-6,"90M samples "+timer.Elapsed+" peak working set "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64);
+        }
+    }
     static void Run(string[] args)
     {
+        Tones();
         var token=CancellationToken.None;
         var opt=new ChannelProcessingOptions{FrequencyMinimum=0,FrequencyMaximum=100};
         Check(!opt.HasAnalysis && !new MeasurementChannelOptions().Enabled,"default off");
@@ -95,11 +187,13 @@ class Regression
         Check(!data.OutputFiles.Any(f=>f.EndsWith("spectrum.csv"))&&data.Series.Count==0,"statistics only");
         settings.ChannelSettings[0].PsdEnabled=true;
         data=AnalysisEngine.Run(source,settings,Path.Combine(root,"analysis"),token);
-        var lockin=AnalysisEngine.Run(source,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{new MeasurementChannelOptions{Channel=0,Enabled=true}}},Path.Combine(root,"lock"),token);
+        var lockin=AnalysisEngine.Run(source,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{new MeasurementChannelOptions{Channel=0,Enabled=true},new MeasurementChannelOptions{Channel=1,Enabled=true,Method="search",Frequency=50},new MeasurementChannelOptions{Channel=2,Enabled=true,Frequency=0}}},Path.Combine(root,"lock"),token);
         var outputs=new Dictionary<string,AnalysisResult>{{"data",data},{"lockin",lockin}};
         string folder=Path.Combine(root,"save");
         ExperimentSave.Save(source,"bin",folder,null,null,outputs,null,token,null);
         Check(Directory.GetDirectories(folder).Length==0&&File.Exists(Path.Combine(folder,"lockin.csv")),"flat save");
+        var rows=File.ReadAllLines(Path.Combine(folder,"lockin.csv"));
+        Check(rows.Count(line=>line.Contains(",summary,"))==3 && rows.Any(line=>line.Contains("测量无效")) && rows.Any(line=>line.Contains(",segment,")),"combined channel and invalid export");
         var loaded=SessionIO.Load(folder);
         Check(SessionIO.Read(loaded,token).Sum(b=>(long)b.Count)==source.SampleCount,"reopen BIN");
         try{ExperimentSave.Save(source,"csv",folder,null,null,outputs,null,token,null,p=>false);throw new Exception("overwrite");}catch(OperationCanceledException){}

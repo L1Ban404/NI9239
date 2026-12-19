@@ -16,7 +16,7 @@ namespace Ni9239
         readonly CheckBox logX=new CheckBox{Text="对数频率",AutoSize=true},linearY=new CheckBox{Text="线性功率",AutoSize=true};
         readonly ComboBox method=Combo(146);
         readonly NumericUpDown overlap=Number(50,0,95,1,105);
-        readonly Label empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.SlateGray,BackColor=Color.White,Text="仅采集数据\r\n\r\n在左侧选择通道，开启时域、频谱、统计或锁相测量。"};
+        readonly Label empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.SlateGray,BackColor=Color.White,Text="仅采集数据\r\n\r\n在左侧选择通道，开启时域、频谱、统计或单频测量。"};
         readonly List<Control> panes=new List<Control>();
         int expanded=-1, mask=-1;
         void AddSection(string title, FlowLayoutPanel content,bool open)
@@ -105,7 +105,7 @@ namespace Ni9239
             refine.Left=120;refine.BringToFront();
             tips.SetToolTip(refine,"框选后，将当前通道切换到全记录模式，并按可视频带计算和导出。");
             frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
-            var lockArea=new Panel();lockSummary.Dock=DockStyle.Right;lockSummary.Width=245;
+            var lockArea=new Panel();lockSummary.Dock=DockStyle.Right;lockSummary.Width=310;
             lockArea.Controls.Add(lockPlot);lockArea.Controls.Add(lockSummary);
             panes.AddRange(new Control[]{timePlot,frequencyArea,lockArea,statisticsPanel});
             for(int i=0;i<panes.Count;i++)
@@ -115,7 +115,7 @@ namespace Ni9239
                 zoom.Padding=Padding.Empty;zoom.MinimumSize=Size.Empty;zoom.AutoSize=false;zoom.Size=new Size(66,28);zoom.Anchor=AnchorStyles.Right|AnchorStyles.Top;
                 pane.Padding=new Padding(0,30,0,0);pane.BackColor=Color.White;pane.Controls.Add(zoom);zoom.Location=new Point(pane.ClientSize.Width-72,1);zoom.BringToFront();
                 zoom.Tag="zoom";
-                if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","相干分析 · 锁相","数学统计"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
+                if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","精密单频测量","数学统计"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
             }
             canvas.Controls.Add(stack); canvas.Resize+=delegate{SizeStack();};workbench.Controls.Add(canvas);workbench.Controls.Add(rail);
         }
