@@ -8,7 +8,7 @@ namespace Ni9239
     public sealed class VirtualChannelDefinition
     {
         public string Name = "", Expression = "";
-        public bool Enabled = true;
+        public bool Enabled;
     }
 
     // Restricted arithmetic grammar: no scripting, reflection, function calls or code execution.

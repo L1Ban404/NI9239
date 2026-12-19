@@ -16,17 +16,12 @@ namespace Ni9239
         public VirtualChannelDefinition[] VirtualChannels = new VirtualChannelDefinition[0];
         public ChannelProcessingOptions[] ChannelSettings;
         public MeasurementChannelOptions[] MeasurementChannels;
-        // Scalar/PSD summaries required by the coupling page, independent of data-page display.
-        public int[] MetricChannels = new int[0];
-        public CouplingOptions CouplingGraph;
         public int Channel = 0;
         public int ReferenceChannel = 1;
         public string ReferenceMode = "internal";
         public double Frequency = 1000;
         public double ReferencePhaseDegrees = 0;
         public double Tau = 0;
-        public double IqBandwidthHz = 100;
-        public double IqOutputRateHz = 1000;
         public string Filter = "none";
         public double Cutoff = 1000;
         public double HighCutoff = 5000;
@@ -37,7 +32,7 @@ namespace Ni9239
         public double SearchFraction = 0.1;
         public int MaxPlotPoints = 4000;
         public double MaxAnalysisSeconds = 0;
-        public bool StoreTimeSeriesCsv = true;
+        public bool StoreTimeSeriesCsv;
     }
 
     public sealed class AnalysisSeries
@@ -80,7 +75,7 @@ namespace Ni9239
             Validate(options, session.Rate, channelCount);
             string kind = (options.Kind ?? "stats").ToLowerInvariant();
             if (kind == "coherence") throw new ArgumentException("相干度分析已移除；请使用 data 数据分析或 fft 频谱分析。");
-            if (new[] { "data", "stats", "filter", "fft", "lockin", "iq" }.Contains(kind) == false)
+            if (new[] { "data", "stats", "filter", "fft", "lockin" }.Contains(kind) == false)
                 throw new ArgumentException("未知分析类型: " + kind);
             if (!session.ProcessingApplied)
             {
@@ -97,8 +92,8 @@ namespace Ni9239
                     return transformed;
                 }
             }
-            bool multiple = (kind == "lockin" || kind == "iq") && options.MeasurementChannels != null;
-            if (!multiple && (kind == "filter" || kind == "fft" || kind == "lockin" || kind == "iq"))
+            bool multiple = (kind == "lockin") && options.MeasurementChannels != null;
+            if (!multiple && (kind == "filter" || kind == "fft" || kind == "lockin"))
                 ValidateInputChannels(session, options);
             long first = multiple ? session.FirstSampleIndex : checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(options.StartSeconds * session.Rate));
             long sessionEnd = checked(session.FirstSampleIndex + session.SampleCount);
@@ -114,16 +109,15 @@ namespace Ni9239
             else if (kind == "data") result = RunDataAnalysis(session, options, outDir, first, last, dcOffsets, cancel);
             else if (kind == "fft") result = RunSpectrum(session, options, outDir, first, last, dcOffsets, cancel);
             else if (kind == "lockin") result = RunLockIn(session, options, outDir, first, last, dcOffsets, cancel);
-            else if (kind == "iq") result = RunIq(session, options, outDir, first, last, dcOffsets, cancel);
             else result = RunStatistics(session, options, outDir, first, last, dcOffsets, cancel);
-            if (!multiple && (kind == "lockin" || kind == "iq")) TagMeasurementSeries(result, kind, session, options.Channel);
+            if (!multiple && (kind == "lockin")) TagMeasurementSeries(result, kind, session, options.Channel);
             foreach (AnalysisSeries series in result.Series) if (series.Channel >= 0 && series.Channel < SessionIO.ChannelCount(session))
             {
                 ChannelMetadata.TagSeries(series, session, series.Channel);
                 if (series.Domain == "frequency") series.YLabel = ChannelMetadata.PsdLabel(series.Unit);
+                else if (series.Quantity == "drift") series.YLabel = "频偏 / Hz";
                 else if (series.Quantity == "phase") series.YLabel = "相位 / °";
                 else if (kind == "lockin") series.YLabel = "有效值 / " + ChannelMetadata.UnitText(series.Unit);
-                else if (kind == "iq") series.YLabel = "峰值 / " + ChannelMetadata.UnitText(series.Unit);
                 else series.YLabel = "信号 / " + ChannelMetadata.UnitText(series.Unit);
             }
             cancel.ThrowIfCancellationRequested();
@@ -145,9 +139,8 @@ namespace Ni9239
                 resultSummary["legacyVoltageFieldPolicy"] = ChannelMetadata.LegacyVoltageFieldPolicy;
                 resultSummary["inputClippedSamples"] = session.InputClippedSamples;
                 resultSummary["enabledChannels"] = EnabledMask(session);
-                if (!multiple && (kind == "lockin" || kind == "iq"))
+                if (!multiple && (kind == "lockin"))
                     resultSummary["timeFilterPolicy"] = "shared complete-window coupling and per-channel filter already applied once; independent demodulation/low-pass follows with no second input filtering";
-                if (!multiple && kind == "iq") resultSummary["validityPolicy"] = "startup/recovery outputs invalid; original input clipping conservatively invalidates the affected channel/window; formally saved samples are shared processed voltages";
             }
             string summaryFile = Path.Combine(outDir, "analysis.json");
             var envelope = new Dictionary<string, object> {
@@ -165,13 +158,12 @@ namespace Ni9239
         {
             if (o.Channel < 0 || o.Channel >= channelCount || o.ReferenceChannel < 0 || o.ReferenceChannel >= channelCount)
                 throw new ArgumentException("通道编号必须在当前会话的有效通道范围内。");
-            bool multiple = (o.Kind == "lockin" || o.Kind == "iq") && o.MeasurementChannels != null;
+            bool multiple = (o.Kind == "lockin") && o.MeasurementChannels != null;
             if (!multiple && (!Finite(o.StartSeconds) || !Finite(o.EndSeconds) || o.StartSeconds < 0 || o.EndSeconds < 0 ||
                 (o.EndSeconds > 0 && o.EndSeconds <= o.StartSeconds))) throw new ArgumentException("分析时段无效。");
             if (o.MaxPlotPoints < 100 || o.MaxPlotPoints > 100000) throw new ArgumentException("MaxPlotPoints 必须为 100..100000。");
             if (!Finite(o.ReferencePhaseDegrees) || !Finite(o.MaxAnalysisSeconds) || o.MaxAnalysisSeconds < 0)
                 throw new ArgumentException("相位偏移/最长分析时间无效。");
-            if (o.Kind == "iq" && o.MeasurementChannels == null) ValidateIq(o, rate);
             if (o.Kind == "lockin" && o.MeasurementChannels == null)
             {
                 if (!Finite(o.Frequency) || o.Frequency < 1 || o.Frequency > 10000 || o.Frequency >= rate * .45)
@@ -195,7 +187,7 @@ namespace Ni9239
         {
             if (!SessionIO.IsChannelEnabled(session, options.Channel))
                 throw new ArgumentException(SessionIO.ChannelLabel(session, options.Channel) + " 未采集，不能参与分析。");
-            if ((options.Kind == "lockin" || options.Kind == "iq") && session.InputClippedSamples != null &&
+            if ((options.Kind == "lockin") && session.InputClippedSamples != null &&
                 options.Channel < session.InputClippedSamples.Length && session.InputClippedSamples[options.Channel] > 0)
                 throw new ArgumentException(SessionIO.ChannelLabel(session, options.Channel) + " 的采集输入曾削顶，滤波不能恢复失真的电压，本窗口解调保守标为无效。");
             if (options.Kind == "lockin" && options.ReferenceMode == "external" &&
@@ -233,6 +225,17 @@ namespace Ni9239
                 int z = (int)Math.Min(b.Count, last - b.StartIndex);
                 if (z <= a) continue;
                 if (b.StartIndex + a != expected) throw new InvalidDataException("分析选段出现样本索引缺口或重叠。");
+                // ReadForAnalysis owns a fresh buffer for each block. Only slice
+                // the two boundary blocks. Preserve processed-channel clip semantics.
+                if(a==0 && z==b.Count && b.Data.Length==b.Count*b.Stride)
+                {
+                    for(int i=0;i<b.Data.Length;i++)
+                        if(!Finite(b.Data[i]))throw new InvalidDataException("输入数据包含非有限值。");
+                    if(b.Clipped==null && s.ProcessingApplied)b.Clipped=new bool[b.Data.Length];
+                    expected+=b.Count;
+                    yield return b;
+                    continue;
+                }
                 double[] data = new double[(z - a) * b.Stride];
                 Array.Copy(b.Data, a * b.Stride, data, 0, data.Length);
                 bool[] clipped = null;
@@ -319,42 +322,23 @@ namespace Ni9239
             int requestedSize = o.FftSize;
             if (o.ChannelSettings != null) foreach (ChannelProcessingOptions channel in o.ChannelSettings)
                 if (channel != null && channel.Channel == o.Channel) { requestedSize = channelSettings.FftSize; break; }
-            int size = FftResolution.FromSize(requestedSize, last - first);
+            if(o.ChannelSettings==null){channelSettings.SpectrumMode="points";channelSettings.FftSize=requestedSize;channelSettings.FrequencyMinimum=0;channelSettings.FrequencyMaximum=s.Rate/2;}
             if (last - first < 64) throw new ArgumentException("频谱分析至少需要 64 个真实样本；请延长采样窗口或分析时段。");
-            var accumulator = new StreamingWelch(s.Rate, size);
-            long count = 0; double signalMinimum = Double.PositiveInfinity, signalMaximum = Double.NegativeInfinity;
-            var fx = new FilterChain(s.ProcessingApplied ? new AnalysisOptions() : o, s.Rate);
-            foreach (SampleBlock b in Selected(s, first, last, dcOffsets, cancel))
-                for (int n = 0; n < b.Count; n++)
-                {
-                    double value = fx.Push(b.Data[b.Stride * n + o.Channel]);
-                    accumulator.Add(value, cancel); signalMinimum = Math.Min(signalMinimum, value); signalMaximum = Math.Max(signalMaximum, value);
-                    count++;
-                }
-            WelchResult spectrum = accumulator.Finish();
-            if (spectrum.Segments < 1) throw new ArgumentException("当前时段无法形成完整 FFT 段。");
-            string path = Path.Combine(dir, "spectrum.csv");
-            string alias = ChannelMetadata.Name(s, o.Channel), unit = ChannelMetadata.Unit(s, o.Channel);
-            using (StreamWriter w = Csv(path))
+            var summary=BaseSummary(s,first,last-first);
+            summary["channel"]=o.Channel;summary["channelName"]=SessionIO.ChannelLabel(s,o.Channel);
+            summary["requestedFftSize"]=requestedSize;summary["window"]="periodic Hann";
+            summary["frequencyPolicy"]=TargetBandFrequencyPolicy;
+            summary["psdUnits"]=ChannelMetadata.PsdUnit(ChannelMetadata.Unit(s,o.Channel))+", one-sided";
+            summary["detrend"]="subtract each segment mean";
+            summary["filter"]=o.Filter;
+            ChannelMetadata.Tag(summary,s,o.Channel);
+            string path=Path.Combine(dir,"spectrum.csv");
+            var result=new AnalysisResult{Kind=o.Kind,Summary=summary,OutputFiles=new[]{path}};
+            using(StreamWriter writer=Csv(path))
             {
-                w.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
-                for (int k = 0; k < spectrum.Frequency.Length; k++)
-                    w.WriteLine(Number(spectrum.Frequency[k]) + "," + Number(spectrum.Pxx[k]) + "," + Number(10 * Math.Log10(Math.Max(1e-30, spectrum.Pxx[k]))) + "," + DataCsvText(alias) + "," + DataCsvText(unit) + "," + DataCsvText(ChannelMetadata.PsdUnit(unit)));
+                writer.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
+                result.Series.Add(WriteBand(s,channelSettings,first,last,writer,summary,o.MaxPlotPoints,false,cancel));
             }
-            var summary = BaseSummary(s, first, count);
-            summary["channel"] = o.Channel; summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel); summary["requestedFftSize"] = requestedSize;
-            ChannelMetadata.Tag(summary, s, o.Channel);
-            summary["fftSize"] = size; summary["segments"] = spectrum.Segments; summary["window"] = "periodic Hann";
-            summary["overlapFraction"] = .5; summary["resolutionHz"] = s.Rate / size;
-            summary["detrend"] = "subtract each segment mean"; summary["psdUnits"] = ChannelMetadata.PsdUnit(ChannelMetadata.Unit(s, o.Channel)) + ", one-sided";
-            summary["spectrumQuantity"] = "power spectral density; dB values are 10*log10(PSD/(1 configured-unit squared/Hz)); no numeric unit conversion";
-            summary["filter"] = o.Filter; summary["sampleSelection"] = "entire explicitly selected time interval; no silent truncation";
-            summary["accumulationPolicy"] = "streaming Welch; bounded memory independent of selected duration; incomplete final FFT segment excluded";
-            summary["spectralCoveredSamples"] = spectrum.Segments > 0 ? size + (long)(spectrum.Segments - 1) * (size / 2) : 0;
-            SetTargetBandFrequency(summary, spectrum, count, signalMinimum, signalMaximum, channelSettings.FrequencyMinimum, channelSettings.FrequencyMaximum);
-            summary["frequencyPolicy"] = TargetBandFrequencyPolicy;
-            var result = new AnalysisResult { Kind = o.Kind, Summary = summary, OutputFiles = new[] { path } };
-            result.Series.Add(new AnalysisSeries { Name = alias + " Welch 功率谱密度", Alias = alias, Unit = unit, Domain = "frequency", Channel = o.Channel, XLabel = "频率 (Hz)", YLabel = ChannelMetadata.PsdLabel(unit), X = spectrum.Frequency, Y = spectrum.Pxx.Select(v => 10 * Math.Log10(Math.Max(1e-30, v))).ToArray() });
             return result;
         }
 
@@ -623,9 +607,10 @@ namespace Ni9239
         private readonly double[] x, window, re, im, power;
         private readonly double energy;
         private int used, segments;
-        internal StreamingWelch(double rate, int size)
+        readonly int hop;
+        internal StreamingWelch(double rate, int size, double overlap=.5)
         {
-            this.rate = rate; this.size = size; x = new double[size]; window = new double[size];
+            hop=Math.Max(1,(int)Math.Round(size*(1-overlap))); this.rate = rate; this.size = size; x = new double[size]; window = new double[size];
             re = new double[size]; im = new double[size]; power = new double[size / 2 + 1];
             for (int i = 0; i < size; i++)
             {
@@ -642,11 +627,11 @@ namespace Ni9239
             for (int i = 0; i < size; i++) mean += x[i];
             mean /= size;
             for (int i = 0; i < size; i++) { re[i] = (x[i] - mean) * window[i]; im[i] = 0; }
-            Welch.Fft(re, im);
+            Spectrum.Transform(re, im, cancel);
             for (int k = 0; k < power.Length; k++)
-                power[k] += (re[k] * re[k] + im[k] * im[k]) * ((k == 0 || k == size / 2 ? 1 : 2) / (rate * energy));
+                power[k] += (re[k] * re[k] + im[k] * im[k]) * ((k == 0 || 2*k == size ? 1 : 2) / (rate * energy));
             segments++;
-            Array.Copy(x, size / 2, x, 0, size / 2); used = size / 2;
+            used=size-hop; Array.Copy(x,hop,x,0,used);
         }
         internal WelchResult Finish()
         {
@@ -662,7 +647,7 @@ namespace Ni9239
 
     internal static class Welch
     {
-        internal static void Fft(double[] re, double[] im)
+        internal static void Fft(double[] re, double[] im, CancellationToken cancel=default(CancellationToken))
         {
             int n = re.Length;
             for (int i = 1, j = 0; i < n; i++)
@@ -672,7 +657,7 @@ namespace Ni9239
             }
             for (int len = 2; len <= n; len <<= 1)
             {
-                double wr = Math.Cos(-2 * Math.PI / len), wi = Math.Sin(-2 * Math.PI / len);
+                cancel.ThrowIfCancellationRequested(); double wr = Math.Cos(-2 * Math.PI / len), wi = Math.Sin(-2 * Math.PI / len);
                 for (int start = 0; start < n; start += len)
                 {
                     double ar = 1, ai = 0;
@@ -805,12 +790,29 @@ namespace Ni9239
             return Fit(t, y, (a + b) / 2);
         }
 
+        static void Basis(ref AnalysisEngine.Oscillator osc,int i,double[] t,double dt,
+            double frequency,double origin,out double c,out double s)
+        {
+            osc.Step(i,origin);
+            c=osc.C;s=osc.S;
+            if(Math.Abs(t[i]-t[0]-i*dt)*frequency>1e-13)
+            {
+                double angle=2*Math.PI*frequency*t[i];
+                c=Math.Cos(angle);s=Math.Sin(angle);
+            }
+        }
+
         internal static SineFit Fit(double[] t, double[] y, double frequency)
         {
+            // Reference windows have uniform group centres except for a
+            // possible short last group. Use exact angles at non-grid points.
+            double angle0=2*Math.PI*frequency*t[0],dt=t.Length>1?t[1]-t[0]:0;
+            var oscillator=new AnalysisEngine.Oscillator(2*Math.PI*frequency*dt);
             double n = t.Length, cs = 0, ss = 0, cc = 0, sn = 0, sc = 0, sy = 0, cy = 0, siny = 0;
             for (int i = 0; i < t.Length; i++)
             {
-                double angle = 2 * Math.PI * frequency * t[i], c = Math.Cos(angle), s = Math.Sin(angle), v = y[i];
+                double c,s,v=y[i];
+                Basis(ref oscillator,i,t,dt,frequency,angle0,out c,out s);
                 cs += c; ss += s; cc += c * c; sn += s * s; sc += s * c; sy += v; cy += c * v; siny += s * v;
             }
             double[,] matrix = { { n, cs, ss, sy }, { cs, cc, sc, cy }, { ss, sc, sn, siny } };
@@ -825,7 +827,13 @@ namespace Ni9239
             double dc = matrix[0, 3], a = matrix[1, 3], b = matrix[2, 3];
             // Explicit residual sum avoids catastrophic cancellation with large DC offsets and weak tones.
             double residual = 0;
-            for (int i = 0; i < t.Length; i++) { double angle = 2 * Math.PI * frequency * t[i]; double e = y[i] - dc - a * Math.Cos(angle) - b * Math.Sin(angle); residual += e * e; }
+            for (int i = 0; i < t.Length; i++)
+            {
+                double c,s;
+                Basis(ref oscillator,i,t,dt,frequency,angle0,out c,out s);
+                double e=y[i]-dc-a*c-b*s;
+                residual+=e*e;
+            }
             return new SineFit { Frequency = frequency, Dc = dc, Cos = a, Sin = b, Residual = residual };
         }
     }
