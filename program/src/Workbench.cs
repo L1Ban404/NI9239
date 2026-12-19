@@ -19,6 +19,34 @@ namespace Ni9239
         readonly Label empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.SlateGray,BackColor=Color.White,Text="仅采集数据\r\n\r\n在左侧选择通道，开启时域、频谱、统计或单频测量。"};
         readonly List<Control> panes=new List<Control>();
         int expanded=-1, mask=-1;
+        Button toneDetails,rangeDetails;
+        bool showToneDetails,showRangeDetails;
+
+        Button AddDetails(FlowLayoutPanel bar,Action toggle)
+        {
+            var button=Button("",toggle);
+            button.AutoSize=false;
+            button.Size=new Size(265,34);
+            button.TextAlign=ContentAlignment.MiddleLeft;
+            button.Margin=new Padding(0,5,0,6);
+            bar.SetFlowBreak(bar.Controls[bar.Controls.Count-1],true);
+            bar.Controls.Add(button);
+            bar.SetFlowBreak(button,true);
+            return button;
+        }
+
+        static string IntervalText(decimal start,decimal end)
+        {
+            if(start==0 && end==0)return "完整记录";
+            return start.ToString("0.####",Inv)+" s – "+(end==0?"末尾":end.ToString("0.####",Inv)+" s");
+        }
+
+        void UpdateRangeFields()
+        {
+            from.Parent.Visible=to.Parent.Visible=showRangeDetails;
+            rangeDetails.Text=(showRangeDetails?"−  ":"＋  ")+"分析区间 · "+IntervalText(from.Value,to.Value);
+        }
+
         void AddSection(string title, FlowLayoutPanel content,bool open)
         {
             content.Dock=DockStyle.None; content.Padding=new Padding(8);
@@ -42,6 +70,7 @@ namespace Ni9239
             method.SelectedIndex=0;
             Field(freq,"计算模式",method,dataControls);Field(freq,"重叠率 %",overlap,dataControls);
             freq.Controls.SetChildIndex(method.Parent,0);freq.Controls.SetChildIndex(overlap.Parent,1);
+            freq.SetFlowBreak(frequencyMax.Parent,true);
             freq.Controls.Add(logX);freq.Controls.Add(linearY);
             foreach(CheckBox box in new[]{psd,stats}){dataControls.Add(box);box.CheckedChanged+=delegate{if(!suppress)SaveEditor();};}
             foreach(CheckBox box in new[]{logX,linearY})box.CheckedChanged+=delegate{if(displayedData!=null)RenderData(displayedData,false);};
@@ -124,8 +153,14 @@ namespace Ni9239
         {
             if(panes.Count==0)return;
             bool edit=!busy||continuous||analyzing;
-            resolution.Enabled=overlap.Enabled=edit&&method.SelectedIndex==1;
-            fftSize.Enabled=edit&&method.SelectedIndex==2;
+            bool welch=method.SelectedIndex==1,points=method.SelectedIndex==2;
+            resolution.Parent.Visible=welch;
+            overlap.Parent.Visible=welch||points;
+            fftSize.Parent.Visible=points;
+            resolution.Enabled=edit&&welch;
+            overlap.Enabled=edit&&(welch||points);
+            fftSize.Enabled=edit&&points;
+            UpdateRangeFields();
             int next=0;
             for(int i=0;i<channelSettings.Length;i++)if(i<captureMask.Length&&captureMask[i]){
                 var c=channelSettings[i];next|=(c.TimeEnabled?1:0)|(c.PsdEnabled?2:0)|(lockSettings[i].Enabled?4:0)|(c.StatsEnabled?8:0);
