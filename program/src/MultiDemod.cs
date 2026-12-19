@@ -19,6 +19,14 @@ namespace Ni9239
             // v2.2.0 files may still request the retired linear model.
             set { method = value == "linear" ? "search" : value; }
         }
+        public string SearchUnit="Hz";
+        public double SearchPpm=100;
+        internal double HalfWidthHz()
+        {
+            if(String.Equals(SearchUnit,"ppm",StringComparison.OrdinalIgnoreCase))return Frequency*SearchPpm/1e6;
+            if(String.Equals(SearchUnit,"Hz",StringComparison.OrdinalIgnoreCase))return SearchHz;
+            throw new ArgumentException("搜索半宽单位必须是 Hz 或 ppm。");
+        }
         public double SearchHz = .01, SegmentSeconds, TrackingSeconds;
         public bool Diagnose;
         public double Frequency = 10, ReferencePhaseDegrees = 0, Tau = 0;

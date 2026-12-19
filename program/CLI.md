@@ -132,7 +132,7 @@ full 模式对所选时间区间使用固定 Δf = 实际采样率 / 选段点�
 
 SpectrumMode 可选 full（全记录）、welch（TargetHz 为正数，Overlap 默认 0.5，范围 0–0.95）、points（原采样率 FftSize）。FrequencyMinimum 和 FrequencyMaximum 同时指定计算输出频段和峰频搜索范围。单独的 fft 命令不传 ChannelSettings 时沿用顶层 FftSize。
 
-Kind=lockin 下的 MeasurementChannels 按通道启用精密单频测量。Method 可选 search（默认）、fixed、external、power。Frequency 为目标频率。SearchHz、SegmentSeconds、TrackingSeconds、Diagnose 分别控制搜索半宽、分段时长、参考跟踪窗和稳定性诊断。外部参考需指定另一有效 ReferenceChannel，旧 ReferenceMode=external 同样启用外参。多通道结果格式见[操作手册](README.md#精密单频测量)。不传 MeasurementChannels 时保留原单通道四阶锁相算法和 valid 字段。
+Kind=lockin 下的 MeasurementChannels 按通道启用精密单频测量。Method 可选 search（默认）、fixed、external、power。Frequency 为目标频率。SearchUnit 默认 Hz，使用 SearchHz（默认 0.01）。设置 SearchUnit 为 ppm 时使用 SearchPpm（默认 100），实际半宽为 Frequency × SearchPpm / 1000000。SegmentSeconds、TrackingSeconds、Diagnose 控制分段时长、参考跟踪窗和稳定性诊断。自动寻频的交叉验证、相位相干性和局部噪声检查始终启用。外部参考需指定另一有效 ReferenceChannel，旧 ReferenceMode=external 同样启用外参。多通道结果格式见[操作手册](README.md#精密单频测量)。不传 MeasurementChannels 时保留原单通道四阶锁相算法和 valid 字段。
 
 ~~~powershell
 .\NI9239.Cli.exe export --input .\data\实际会话目录 --format csv --out .\exports

@@ -10,7 +10,7 @@ class Regression
     static void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);}
     static void Main(string[] args){try{Run(args);}catch(Exception e){Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1;}}
     static Dictionary<string,object> Tone(string mode,double f,double offset,double span,double angle,
-        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false)
+        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false,double width=.02,bool ppm=false,bool transient=false,bool colored=false)
     {
         string dir=Path.Combine(Path.GetTempPath(),"ni-tone-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -21,7 +21,7 @@ class Regression
             Random random=new Random(seed);
             using(var writer=new SessionWriter(s))
             {
-                int length=rate*seconds;
+                int length=rate*seconds; double filtered=0;
                 for(int n=0;n<length;n+=2048)
                 {
                     int size=Math.Min(2048,length-n);
@@ -31,7 +31,9 @@ class Regression
                         double t=(n+i)/(double)rate,phi=2*Math.PI*t*(f+offset+span*.5*(t/seconds-1));
                         if(randomPhase)phi+=new Random(100+(int)(t/2)).NextDouble()*Math.PI*2;
                         else if(mode=="power")phi+=Math.PI*((int)(t/2)%2);
-                        data[4*i]=.23+amplitude*Math.Cos(phi+angle)+noise*(random.NextDouble()-.5);
+                        double e=noise*(random.NextDouble()-.5);
+                        filtered=.92*filtered+e;
+                        data[4*i]=.23+(transient && t>=seconds*.5?0:amplitude)*Math.Cos(phi+angle)+(colored?filtered:e);
                         if(neighbor)data[4*i]+=.009*Math.Cos(2*Math.PI*(f+.016)*t);
                         data[4*i+1]=lost||dropout && t>=10 && t<20?0:Math.Cos(phi);
                     }
@@ -39,13 +41,15 @@ class Regression
                 }
             }
             var options=new MeasurementChannelOptions{Enabled=true,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
-                SearchHz=.02,SegmentSeconds=mode=="power"?2:0,Diagnose=true};
+                SearchHz=width,SearchPpm=width,SearchUnit=ppm?"ppm":"Hz",SegmentSeconds=mode=="power"?2:0,Diagnose=true};
             var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{options}},
                 Path.Combine(dir,"out"),CancellationToken.None);
             var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)result.Summary)["channels"])[0];
             if(row.ContainsKey("error"))throw new Exception(row["error"].ToString());
             if(result.Series.Count!=4)throw new Exception("series");
             if(!File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().StartsWith("summary,"))throw new Exception("summary row");
+            if(File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Any(line=>line.Split(',').Length!=29))
+                throw new Exception("CSV column count");
             return row;
         }
         finally{Directory.Delete(dir,true);}
@@ -80,6 +84,35 @@ class Regression
         Check(json.Deserialize<MeasurementChannelOptions>(@"{""Method"":""fixed""}").Method=="fixed","explicit fixed preserved");
         var found=Tone("search",10,.003417,0,.4,300,512);
         Check(Math.Abs((double)found["peak"]-.01)<1e-6 && Math.Abs((double)found["fitHz"]-10.003417)<1e-5,"offset search");
+        var relative=Tone("search",10,.003417,0,.4,300,512,width:2000,ppm:true);
+        Check((double)relative["fitHz"]==(double)found["fitHz"] && (double)relative["halfWidthHz"]==.02 &&
+            (double)relative["phaseCoherence"]>.999 && (string)relative["crossValidation"]=="通过","ppm and Hz identical");
+        var scaled=Tone("search",50,.003417,0,.4,30,512,width:100,ppm:true);
+        Check((double)scaled["halfWidthHz"]==.005 && Math.Abs((double)scaled["offsetPpm"]-68.34)<2,"ppm follows target");
+        var burst=Tone("search",10,.002,0,1,60,512,transient:true);
+        Check((string)burst["crossValidation"]!="通过" && !(burst["quality"].ToString().StartsWith("检出")),"first half transient veto");
+        var shortRecord=Tone("search",1,0,0,0,3,512);
+        Check(shortRecord["phaseCoherence"]==null && (string)shortRecord["quality"]=="证据不足","short record");
+        int falsePeaks=0,weakHits=0,review=0;
+        double psd=0;
+        int runs=Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1"?100:10;
+        for(int seed=0;seed<runs;seed++)
+        {
+            var wide=Tone("search",10,0,0,0,30,512,.1,0,seed,width:1);
+            var colored=Tone("search",10,0,0,0,30,512,.1,0,seed,width:1,colored:true);
+            var weak=Tone("search",10,.012,0,.3,30,512,.1,.003,seed,width:1);
+            if(wide["quality"].ToString().StartsWith("检出"))falsePeaks++;
+            if(colored["quality"].ToString().StartsWith("检出"))falsePeaks++;
+            if(weak["quality"].ToString().StartsWith("检出"))weakHits++;
+            else
+            {
+                if(weak["quality"].ToString()=="需复核")review++;
+                if(weak["rms"]==null || weak["fitHz"]==null)throw new Exception("candidate discarded");
+            }
+            psd+=(double)wide["localNoisePsd"]/runs;
+        }
+        Check(falsePeaks<=runs/50 && weakHits>=runs*.65 && psd>1.8e-6 && psd<5e-6,
+            "wide search blank detections "+falsePeaks+"/"+(2*runs)+" weak hits "+weakHits+"/"+runs+" review "+review+" mean local PSD "+psd);
         foreach(string mode in new[]{"fixed","search","power"})
         {
             int fp=0,det=0,negative=0;double avg=0;
