@@ -46,25 +46,24 @@ namespace Ni9239
             internal string Reason="";
         }
 
-        // Retain complex baseband sums only. For each trial chirp, FFT the
-        // dechirped sums, then refine the best peak between frequency bins.
+        // FFT the complex baseband sums, then refine between frequency bins.
         sealed class ToneSearch
         {
-            internal double Offset,Span,Trials=1;
+            internal double Offset,Trials=1;
             internal string Warning="";
             double[] x,y,dcCos,dcSin,cos2,sin2;
             long samples;
-            double step,duration,limit,drift;
+            double step,duration,limit;
             CancellationToken token;
 
-            double Score(double offset,double span)
+            double Score(double offset)
             {
                 token.ThrowIfCancellationRequested();
                 double a=0,b=0,u=0,v=0,q=0,r=0;
                 for(int i=0;i<x.Length;i++)
                 {
                     double t=(i+.5)*step-duration/2;
-                    double p=Turn*t*(offset+.5*span*t/duration),c=Math.Cos(p),s=Math.Sin(p);
+                    double p=Turn*t*offset,c=Math.Cos(p),s=Math.Sin(p);
                     a+=x[i]*c+y[i]*s;b+=y[i]*c-x[i]*s;
                     u+=dcCos[i]*c-dcSin[i]*s;v+=dcSin[i]*c+dcCos[i]*s;
                     double c2=c*c-s*s,s2=2*c*s;
@@ -81,15 +80,14 @@ namespace Ni9239
             {
                 token=cancel;
                 double rate=session.Rate;
-                duration=(last-first)/rate;limit=o.SearchHz;drift=o.Method=="linear"?o.DriftHz:0;
-                double band=limit+.5*drift;
-                if(!(limit>0 && drift>=0 && band<o.Frequency && band+o.Frequency<.45*rate))
-                    throw new ArgumentException("请缩小搜索半宽或首尾频差，保持全程频率在有效范围内。");
-                long group=Math.Max(1,(long)(rate/(32*Math.Max(band,1/duration))));
+                duration=(last-first)/rate;limit=o.SearchHz;
+                if(!(limit>0 && limit<o.Frequency && limit+o.Frequency<.45*rate))
+                    throw new ArgumentException("请缩小搜索半宽，保持全程频率在有效范围内。");
+                long group=Math.Max(1,(long)(rate/(32*Math.Max(limit,1/duration))));
                 step=group/rate;
                 double count=Math.Ceiling((double)(last-first)/group);
-                if(count>1048576 || drift*duration>2048)
-                    throw new ArgumentException("搜索范围过大，请缩小搜索半宽、首尾频差或分析时段。");
+                if(count>1048576)
+                    throw new ArgumentException("搜索范围过大，请缩小搜索半宽或分析时段。");
                 int size=1;
                 while(size<4*count)size*=2;
                 x=new double[(int)count];y=new double[x.Length];
@@ -123,48 +121,34 @@ namespace Ni9239
                     cos2[i]=twice*Math.Cos(2*p);sin2[i]=twice*Math.Sin(2*p);
                     x[i]-=mean*dcCos[i];y[i]+=mean*dcSin[i];
                 }
-                int steps=(int)Math.Ceiling(drift*duration*2);
+
                 double df=1/(size*step),best=-1;
                 int bins=(int)Math.Floor(limit/df);
-                Trials=(1+2*limit*duration)*(1+steps);
+                Trials=1+2*limit*duration;
                 double[] re=new double[size],im=new double[size],peaks=new double[2*bins+1];
-                for(int h=0;h<=steps;h++)
+                Array.Copy(x,re,x.Length);Array.Copy(y,im,y.Length);
+                Welch.Fft(re,im,cancel);
+                for(int k=-bins;k<=bins;k++)
                 {
-                    double span=steps==0?0:drift*(2.0*h/steps-1);
-                    Array.Clear(re,0,size);Array.Clear(im,0,size);
-                    for(int i=0;i<x.Length;i++)
-                    {
-                        double t=(i+.5)*step-duration/2,p=Math.PI*span*t*t/duration;
-                        double c=Math.Cos(p),s=Math.Sin(p);
-                        re[i]=x[i]*c+y[i]*s;im[i]=y[i]*c-x[i]*s;
-                    }
-                    Welch.Fft(re,im,cancel);
-                    for(int k=-bins;k<=bins;k++)
-                    {
-                        int j=(size+k)%size;
-                        double power=re[j]*re[j]+im[j]*im[j];
-                        peaks[k+bins]=Math.Max(peaks[k+bins],power);
-                        if(power>best){best=power;Offset=k*df;Span=span;}
-                    }
+                    int j=(size+k)%size;
+                    double power=re[j]*re[j]+im[j]*im[j];
+                    peaks[k+bins]=power;
+                    if(power>best){best=power;Offset=k*df;}
                 }
                 for(int k=-bins;k<=bins;k++)
                     if(Math.Abs(k*df-Offset)>1.5/duration && peaks[k+bins]>=best*.65)Warning="多个候选峰，需复核";
-                double ds=steps==0?0:2*drift/steps;
-                best=Score(Offset,Span);
-                for(int it=0;it<26;it++,df*=.5,ds*=.5)
+                best=Score(Offset);
+                for(int it=0;it<26;it++,df*=.5)
                 {
-                    double f=Offset,d=Span;
-                    for(int i=-1;i<=1;i++)
-                        for(int j=steps==0?0:-1;j<=(steps==0?0:1);j++)
-                        {
-                            if(i==0 && j==0)continue;
-                            double a=Math.Max(-limit,Math.Min(limit,f+i*df));
-                            double b=Math.Max(-drift,Math.Min(drift,d+j*ds));
-                            double score=Score(a,b);
-                            if(score>best){best=score;Offset=a;Span=b;}
-                        }
+                    double f=Offset;
+                    for(int i=-1;i<=1;i+=2)
+                    {
+                        double a=Math.Max(-limit,Math.Min(limit,f+i*df));
+                        double score=Score(a);
+                        if(score>best){best=score;Offset=a;}
+                    }
                 }
-                if(Math.Abs(Offset)>=limit*.9999 || drift>0 && Math.Abs(Span)>=drift*.9999)
+                if(Math.Abs(Offset)>=limit*.9999)
                     Warning+=" 搜索触及边界";
             }
         }
@@ -249,8 +233,8 @@ namespace Ni9239
                     if(!external)
                     {
                         double t=n/fs;
-                        double phase=Turn*t*(f+.5*search.Span*(t/duration-1));
-                        acc.Push(n,v-origin,phase,f+search.Span*(t/duration-.5));
+                        double phase=Turn*t*f;
+                        acc.Push(n,v-origin,phase,f);
                         continue;
                     }
                     ring.Add(n,v-origin,block.Data[r],false,block.Clipped==null?
@@ -320,7 +304,7 @@ namespace Ni9239
         {
             bool external=single.ReferenceMode=="external", incoherent=!external && o.Method=="power";
             string mode=external?"external":o.Method;
-            if(!new[]{"fixed","search","linear","external","power"}.Contains(mode))
+            if(!new[]{"fixed","search","external","power"}.Contains(mode))
                 throw new ArgumentException("无效的单频测量模式。");
             if(!Finite(o.SegmentSeconds)||o.SegmentSeconds<0 || o.SegmentSeconds>86400 ||
                 !Finite(o.TrackingSeconds)||o.TrackingSeconds<0)
@@ -328,7 +312,7 @@ namespace Ni9239
             double duration=(last-first)/s.Rate;
             if(duration*o.Frequency<1.999999)throw new ArgumentException("测量时段至少需要两个目标周期。");
             var search=new ToneSearch();
-            if(mode=="search" || mode=="linear")search.Locate(s,o,first,last,cancel);
+            if(mode=="search")search.Locate(s,o,first,last,cancel);
             var acc=IntegrateTone(s,o,single,first,last,search,cancel);
             var points=acc.Points;
             var good=points.Where(v=>v.N>0).ToList();
@@ -359,8 +343,6 @@ namespace Ni9239
             if(incoherent && !(net>=0))warning+=" 无法估计修正幅值";
             if((acc.Lost>0 || search.Warning!="") && quality=="检出（估计）")quality="需复核";
             string stability=DiagnoseTone(points,density,o.Diagnose,external);
-            if(o.Diagnose && mode=="linear" && Math.Abs(search.Span)*duration>1 && quality=="检出（估计）")
-                stability="拟合到线性漂移 · "+stability;
             if(o.Diagnose && mode=="search" && Math.Abs(search.Offset)*duration>.1 && quality=="检出（估计）")
                 stability="存在频偏 · "+stability;
             double offset=actual-o.Frequency;
@@ -369,8 +351,6 @@ namespace Ni9239
             summary["nominalFrequencyHz"]=o.Frequency;summary["referenceMode"]=single.ReferenceMode;
             summary["fitHz"]=mode=="fixed"||incoherent?null:Optional(actual);
             summary["offsetHz"]=mode=="fixed"||incoherent?null:Optional(offset);
-            if(mode=="linear"){summary["startHz"]=actual-search.Span/2;summary["endHz"]=actual+search.Span/2;}
-            summary["driftHzPerSecond"]=mode=="linear"?Optional(search.Span/duration):null;
             summary["rms"]=Optional(rms);summary["peak"]=Optional(Math.Sqrt(2)*rms);
             summary["phaseDegrees"]=Optional(phase);summary["rawPower"]=Optional(raw);
             summary["netPower"]=Optional(net);summary["noisePower"]=Optional(noise);

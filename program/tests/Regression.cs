@@ -39,7 +39,7 @@ class Regression
                 }
             }
             var options=new MeasurementChannelOptions{Enabled=true,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
-                SearchHz=.02,DriftHz=.02,SegmentSeconds=mode=="power"?2:0,Diagnose=true};
+                SearchHz=.02,SegmentSeconds=mode=="power"?2:0,Diagnose=true};
             var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{options}},
                 Path.Combine(dir,"out"),CancellationToken.None);
             var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)result.Summary)["channels"])[0];
@@ -72,13 +72,15 @@ class Regression
         Check((int)gap["lostWindows"]>0 && (double)gap["effectiveSeconds"]<21,"reference gap");
         var power=Tone("power",10,0,0,0,30,1024);
         Check(Math.Abs((double)power["peak"]-.01)<1e-8 && power["phaseDegrees"]==null,"phase reversals");
-        foreach(double span in new[]{0,.012,-.012})
-        {
-            var r=Tone(span==0?"search":"linear",10,.003417,span,.4,300,512);
-            Console.WriteLine("found "+r["fitHz"]+" drift "+r["driftHzPerSecond"]+" peak "+r["peak"]);
-            Check(Math.Abs((double)r["peak"]-.01)<1e-6 && Math.Abs((double)r["fitHz"]-10.003417)<1e-5,"offset and drift "+span);
-        }
-        foreach(string mode in new[]{"fixed","search","linear","power"})
+        var defaults=new MeasurementChannelOptions();
+        Check(!defaults.Enabled && defaults.Method=="search" && defaults.SearchHz==.01,"default search, disabled");
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        var legacy=json.Deserialize<MeasurementChannelOptions>(@"{""Method"":""linear"",""DriftHz"":0.02,""SearchHz"":0.04}");
+        Check(legacy.Method=="search" && legacy.SearchHz==.04 && !json.Serialize(legacy).Contains("DriftHz"),"retired mode migration");
+        Check(json.Deserialize<MeasurementChannelOptions>(@"{""Method"":""fixed""}").Method=="fixed","explicit fixed preserved");
+        var found=Tone("search",10,.003417,0,.4,300,512);
+        Check(Math.Abs((double)found["peak"]-.01)<1e-6 && Math.Abs((double)found["fitHz"]-10.003417)<1e-5,"offset search");
+        foreach(string mode in new[]{"fixed","search","power"})
         {
             int fp=0,det=0,negative=0;double avg=0;
             for(int j=0;j<24;j++)
@@ -96,7 +98,7 @@ class Regression
         if(Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1")
         {
             var timer=System.Diagnostics.Stopwatch.StartNew();
-            var r=Tone("linear",10,.003417,.012,.4,1800,50000);
+            var r=Tone("search",10,.003417,0,.4,1800,50000);
             Check(Math.Abs((double)r["peak"]-.01)<1e-6,"90M samples "+timer.Elapsed+" peak working set "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64);
         }
     }

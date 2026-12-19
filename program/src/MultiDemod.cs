@@ -12,8 +12,14 @@ namespace Ni9239
         public bool Enabled;
         public string ReferenceMode = "internal", DisplayMode = "convergence";
         public int ReferenceChannel = 1;
-        public string Method = "fixed";
-        public double SearchHz = .01, DriftHz = .01, SegmentSeconds, TrackingSeconds;
+        private string method = "search";
+        public string Method
+        {
+            get { return method; }
+            // v2.2.0 files may still request the retired linear model.
+            set { method = value == "linear" ? "search" : value; }
+        }
+        public double SearchHz = .01, SegmentSeconds, TrackingSeconds;
         public bool Diagnose;
         public double Frequency = 10, ReferencePhaseDegrees = 0, Tau = 0;
         public double StartSeconds = 0, EndSeconds = 0, SearchFraction = .1;
