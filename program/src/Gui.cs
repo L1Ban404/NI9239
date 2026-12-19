@@ -68,7 +68,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.3.3";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.4.0";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(20,10,20,8);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
@@ -206,7 +206,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             Field(bar,"跟踪窗 s（0自动）",tracking,measurementControls);
             foreach(var n in new[]{frequency,searchWidth})n.Increment=.001m;
             segmentTime.Increment=tracking.Increment=.1m;
-            tips.SetToolTip(segmentTime,"每段至少两个周期。自动选取约 32 段，每段至少四周期。分段过短会降低单段信噪比。");
+            tips.SetToolTip(segmentTime,"每段至少两个周期。分段非相干平均自动比较多种段长，其他模式自动选取约 32 段。分段过短会降低单段信噪比。");
             tips.SetToolTip(tracking,"0 自动，手动设置覆盖 2 至 100 周期。相位参考需为清晰的同频正弦。");
             AddSection("精密单频测量",bar,false);
             lockChannel.SelectedIndexChanged+=delegate{if(suppress)return;SaveMeasurementEditor("lockin");LoadMeasurementEditor("lockin",ChosenChannel(lockChannel));};
@@ -311,7 +311,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             bool custom=segmentTime.Value>0 || (m==2 && tracking.Value>0);
             toneDetails.Text=(showToneDetails?"−  ":"＋  ")+"高级设置 · "+IntervalText(toneStart.Value,toneEnd.Value)+(custom?" · 自定义":"");
             referenceChannel.Enabled=on&&referenceChannel.Items.Count>0;
-            searchWidth.Parent.Visible=searchUnit.Parent.Visible=searchRange.Visible=m==0;
+            searchWidth.Parent.Visible=searchUnit.Parent.Visible=searchRange.Visible=m==0||m==3;
             decimal hz=searchUnit.SelectedIndex==1?searchWidth.Value*frequency.Value/1000000m:searchWidth.Value;
             searchRange.Text="±"+hz.ToString("0.#########",Inv)+" Hz   ·   ±"+(hz*1000000m/frequency.Value).ToString("0.#######",Inv)+" ppm";
 

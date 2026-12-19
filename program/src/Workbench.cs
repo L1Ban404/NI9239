@@ -221,7 +221,7 @@ namespace Ni9239
                         continue;
                     }
                     string mode=Value(row,"method"),unit=ChannelMetadata.UnitText(ResultUnit(row,c));
-                    bool hasFit=mode=="search"||mode=="external";
+                    bool hasFit=mode=="power"||mode=="search"||mode=="external";
                     Action<string,string,string> add=delegate(string label,string key,string suffix){
                         string v=key=="fitHz"||key=="nominalFrequencyHz"?Value(row,key):BriefNumber(row,key);
                         AddResult(label,v=="—"?v:v+" "+suffix);
@@ -257,12 +257,16 @@ namespace Ni9239
                     add("噪声模型误差","errorRms",unit);
                     add("噪声","noiseRms",unit);
                     if(hasFit){add("目标频率","nominalFrequencyHz","Hz");add("频偏","offsetHz","Hz");}
-                    if(mode=="search")
+                    if(mode=="search"||mode=="power")
                     {
                         add("相对频偏","offsetPpm","ppm");
                         AddResult("交叉验证",Value(row,"crossValidation"));
-                        add("两段相位差","phaseErrorDegrees","°");
-                        add("相位相干性","phaseCoherence","");
+                        if(mode=="power")add("分段时长","segmentSeconds","s");
+                        else
+                        {
+                            add("两段相位差","phaseErrorDegrees","°");
+                            add("相位相干性","phaseCoherence","");
+                        }
                         add("局部噪声底","localNoisePsd",unit+"²/Hz");
                     }
                     if(mode=="power"){add("原始功率","rawPower",unit+"²");add("净功率","netPower",unit+"²");}

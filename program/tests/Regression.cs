@@ -10,7 +10,7 @@ class Regression
     static void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);}
     static void Main(string[] args){try{Run(args);}catch(Exception e){Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1;}}
     static Dictionary<string,object> Tone(string mode,double f,double offset,double span,double angle,
-        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false,double width=.02,bool ppm=false,bool transient=false,bool colored=false)
+        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false,double width=.02,bool ppm=false,bool transient=false,bool colored=false,double segment=2,bool stable=false)
     {
         string dir=Path.Combine(Path.GetTempPath(),"ni-tone-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -30,7 +30,7 @@ class Regression
                     {
                         double t=(n+i)/(double)rate,phi=2*Math.PI*t*(f+offset+span*.5*(t/seconds-1));
                         if(randomPhase)phi+=new Random(100+(int)(t/2)).NextDouble()*Math.PI*2;
-                        else if(mode=="power")phi+=Math.PI*((int)(t/2)%2);
+                        else if(mode=="power" && !stable)phi+=Math.PI*((int)(t/2)%2);
                         double e=noise*(random.NextDouble()-.5);
                         filtered=.92*filtered+e;
                         data[4*i]=.23+(transient && t>=seconds*.5?0:amplitude)*Math.Cos(phi+angle)+(colored?filtered:e);
@@ -41,7 +41,7 @@ class Regression
                 }
             }
             var options=new MeasurementChannelOptions{Enabled=true,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
-                SearchHz=width,SearchPpm=width,SearchUnit=ppm?"ppm":"Hz",SegmentSeconds=mode=="power"?2:0,Diagnose=true};
+                SearchHz=width,SearchPpm=width,SearchUnit=ppm?"ppm":"Hz",SegmentSeconds=mode=="power"?segment:0,Diagnose=true};
             var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{options}},
                 Path.Combine(dir,"out"),CancellationToken.None);
             var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)result.Summary)["channels"])[0];
@@ -103,6 +103,19 @@ class Regression
         Check(u>0 && u>=(double)noisy["errorRms"] && Math.Abs((double)noisy["rmsRelativeUncertaintyPct"]-100*u/(double)noisy["rms"])<1e-9,"relative standard uncertainty");
         Check((double)burst["rmsStandardUncertainty"]>0.0003,"between-segment fluctuation");
         Check((double)Tone("fixed",10,0,0,.1,300,512,.1)["rmsStandardUncertainty"]<u,"longer integration lowers white noise uncertainty");
+        var jump=Tone("power",10,.061,0,.5,64,512,randomPhase:true,width:.2,segment:0);
+        Check(Math.Abs((double)jump["fitHz"]-10.061)<.001 && (double)jump["segmentSeconds"]==2 &&
+            (string)jump["crossValidation"]=="通过" && Math.Abs((double)jump["peak"]-.01)<.00001,"adaptive phase jumps");
+        var ppmPower=Tone("power",10,.061,0,.5,64,512,randomPhase:true,width:20000,ppm:true,segment:0);
+        Check(jump["fitHz"].Equals(ppmPower["fitHz"]) && jump["peak"].Equals(ppmPower["peak"]),"power ppm and Hz");
+        var steady=Tone("power",10,.061,0,.5,64,512,.03,width:.2,segment:0,stable:true);
+        Check((double)steady["segmentSeconds"]>2 && Math.Abs((double)steady["fitHz"]-10.061)<.005,"stable prefers long segments "+steady["segmentSeconds"]+" "+steady["fitHz"]);
+        var drift=Tone("power",10,0,.15,.1,128,512,width:.25,segment:0,stable:true);
+        Check((double)drift["segmentSeconds"]<16 && (double)drift["peak"]>.009,"adaptive drift");
+        var partial=Tone("power",10,.04,0,.3,64,512,.05,width:.2,segment:0,transient:true);
+        Check((string)partial["crossValidation"]!="通过" && !(partial["quality"].ToString().StartsWith("检出")),"power transient veto");
+        var tiny=Tone("power",1,0,0,0,3,512,segment:0);
+        Check((string)tiny["quality"]=="证据不足" && tiny["trainingHz"]==null,"power insufficient segments");
         int falsePeaks=0,weakHits=0,review=0;
         double psd=0;
         int runs=Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1"?100:10;
@@ -123,6 +136,23 @@ class Regression
         }
         Check(falsePeaks<=runs/50 && weakHits>=runs*.65 && psd>1.8e-6 && psd<5e-6,
             "wide search blank detections "+falsePeaks+"/"+(2*runs)+" weak hits "+weakHits+"/"+runs+" review "+review+" mean local PSD "+psd);
+        int alarms=0,hits=0,estimates=0;
+        double meanPeak=0,floor=0;
+        for(int seed=0;seed<runs;seed++)
+        {
+            foreach(bool color in new[]{false,true})
+            {
+                var empty=Tone("power",10,0,0,0,64,512,.1,0,seed,width:1,colored:color,segment:0);
+                if(empty["quality"].ToString().StartsWith("检出")){alarms++;Console.WriteLine("Alarm "+seed+" colored="+color+" segment="+empty["segmentSeconds"]);}
+                if(!color)floor+=(double)empty["localNoisePsd"]/runs;
+            }
+            var signal=Tone("power",10,.061,0,.3,64,512,.1,.005,seed,width:.2,randomPhase:true,segment:0);
+            if(signal["quality"].ToString().StartsWith("检出"))hits++;
+            if(signal["peak"]!=null){meanPeak+=(double)signal["peak"];estimates++;}
+        }
+        Check(alarms<=runs*.02 && hits>=runs*.7 && estimates>=runs*.9 && Math.Abs(meanPeak/estimates-.005)<.0005 &&
+            Math.Abs(floor-.01/6/512)<.000001,"adaptive power false "+alarms+"/"+(2*runs)+" hits "+hits+"/"+runs+
+            " mean peak "+meanPeak/estimates+" estimates "+estimates+" PSD "+floor);
         foreach(string mode in new[]{"fixed","search","power"})
         {
             int fp=0,det=0,negative=0;double avg=0;
@@ -140,6 +170,8 @@ class Regression
         }
         if(Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1")
         {
+            var longPower=Tone("power",10,.003417,0,.4,1800,50000,segment:0,stable:true);
+            Check(Math.Abs((double)longPower["peak"]-.01)<1e-6 && Math.Abs((double)longPower["fitHz"]-10.003417)<1e-5,"90M adaptive power");
             var timer=System.Diagnostics.Stopwatch.StartNew();
             var r=Tone("search",10,.003417,0,.4,1800,50000);
             Check(Math.Abs((double)r["peak"]-.01)<1e-6,"90M samples "+timer.Elapsed+" peak working set "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64);

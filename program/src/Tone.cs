@@ -47,7 +47,7 @@ namespace Ni9239
         }
 
         // FFT the complex baseband sums, then refine between frequency bins.
-        sealed class ToneSearch
+        sealed partial class ToneSearch
         {
             internal double Offset,Trials=1;
             internal string Warning="";
@@ -56,11 +56,11 @@ namespace Ni9239
             double step,duration,limit;
             CancellationToken token;
 
-            double Score(double offset,int length,long samples,double mean)
+            double Score(double offset,int length,long samples,double mean,int start=0)
             {
                 token.ThrowIfCancellationRequested();
                 double a=0,b=0,u=0,v=0,q=0,r=0;
-                for(int i=0;i<length;i++)
+                for(int i=start;i<start+length;i++)
                 {
                     double t=(i+.5)*step-duration/2;
                     double p=Turn*t*offset,c=Math.Cos(p),s=Math.Sin(p);
@@ -85,6 +85,8 @@ namespace Ni9239
                 if(!(limit>0 && limit<o.Frequency && limit+o.Frequency<.45*rate))
                     throw new ArgumentException("请缩小搜索半宽，保持全程频率在有效范围内。");
                 long group=Math.Max(1,(long)(rate/(32*Math.Max(limit,16/duration))));
+                bool power=o.Method=="power";
+                if(power)group=PowerGrouping(o,rate,group);
                 step=group/rate;
                 double count=Math.Ceiling((double)(last-first)/group);
                 if(count>1048576)
@@ -93,6 +95,7 @@ namespace Ni9239
                 x=new double[(int)count];y=new double[x.Length];
                 dcCos=new double[x.Length];dcSin=new double[x.Length];
                 cos2=new double[x.Length];sin2=new double[x.Length];
+                if(power)sums=new double[x.Length];
                 double baseline=0,searchMean=0,trainMean=0;
                 long n=0;
                 foreach(var block in Selected(session,first,last,null,cancel))
@@ -100,6 +103,7 @@ namespace Ni9239
                     {
                         double value=block.Data[j*block.Stride+o.Channel];
                         if(n==0)baseline=value;
+                        if(power)sums[n/group]+=value-baseline;
                         searchMean+=value-baseline;
                         if(n<Split)trainMean+=value-baseline;
                         double p=Turn*o.Frequency*n/rate;
@@ -122,6 +126,7 @@ namespace Ni9239
                     cos2[i]=twice*Math.Cos(2*p);sin2[i]=twice*Math.Sin(2*p);
                 }
 
+                if(power){LocatePower(o,rate);return;}
                 Trials=1+2*limit*duration;
                 TrainHz=o.Frequency+FindPeak((int)(Split/group),Split,trainMean/Split,false);
                 Offset=FindPeak(x.Length,n,mean,true);
@@ -292,9 +297,9 @@ namespace Ni9239
             double fs=s.Rate,duration=count/fs,f=o.Frequency+search.Offset;
             bool external=single.ReferenceMode=="external";
             double segment=o.SegmentSeconds>0?o.SegmentSeconds:Math.Max(4/f,duration/32);
-            if(!(segment>0 && segment*f>=1.999999 && duration/segment<=100000))
+            if(!(segment>0 && segment*(search.PowerWidth>0?o.Frequency:f)>=1.999999 && duration/segment<=100000))
                 throw new ArgumentException("每段至少覆盖两个周期，总段数不超过 100000。");
-            long width=Math.Max(4,(long)Math.Round(segment*fs));
+            long width=search.PowerWidth>0?search.PowerWidth:Math.Max(4,(long)Math.Round(segment*fs));
             var acc=new ToneAccumulator(fs,count,width);
             double tracking=o.TrackingSeconds>0?o.TrackingSeconds:Math.Max(.25,4/f);
             if(external && !(tracking*f>=2 && tracking*f<=100 && tracking*fs<=1500000))
@@ -420,7 +425,7 @@ namespace Ni9239
             double duration=(last-first)/s.Rate;
             if(duration*o.Frequency<1.999999)throw new ArgumentException("测量时段至少需要两个目标周期。");
             var search=new ToneSearch();
-            if(mode=="search")search.Locate(s,o,first,last,cancel);
+            if(mode=="search" || incoherent)search.Locate(s,o,first,last,cancel);
             var acc=IntegrateTone(s,o,single,first,last,search,cancel);
             var points=acc.Points;
             var good=points.Where(v=>v.N>0).ToList();
@@ -429,9 +434,16 @@ namespace Ni9239
             var vector=acc.Total.Solve();
             double raw=vector==null?double.NaN:incoherent?acc.WeightedPower/n:vector.Power;
             double density=noiseGroups>=3?acc.WeightedNoise/noiseGroups:double.NaN;
+            if(incoherent && Finite(search.PowerPsd) && n>0)
+            {
+                density=search.PowerPsd*s.Rate;
+                noiseGroups=groups;
+                foreach(var p in good)p.Noise=density/p.N;
+            }
             double noise=density*(incoherent?groups:1)/n;
-            bool searching=mode=="search";
-            if(searching)
+            bool searching=mode=="search" || incoherent;
+            if(incoherent)search.LocalNoise=Finite(search.PowerPsd)?noise:double.NaN;
+            if(mode=="search")
             {
                 if(Finite(search.LocalNoise))noise=Finite(noise)?Math.Max(noise,search.LocalNoise):search.LocalNoise;
                 search.ValidatePeak(o.Frequency+search.Offset,noise);
@@ -456,15 +468,15 @@ namespace Ni9239
             if(searching)
             {
                 if(search.Validation!="通过")warning+=" 交叉验证"+search.Validation;
-                if(!Finite(search.Coherence))warning+=" 相干性样本不足";
-                else if(search.Coherence<.55)warning+=" 分段相位相干性低";
+                if(!incoherent && !Finite(search.Coherence))warning+=" 相干性样本不足";
+                else if(!incoherent && search.Coherence<.55)warning+=" 分段相位相干性低";
                 if(!Finite(search.LocalNoise))warning+=" 邻频样本不足";
                 if(quality=="检出（估计）" && warning!="")quality="需复核";
             }
             if(!Finite(noise) && groups>0)warning+=" 可用分段不足，无法估计噪声";
             if(vector==null)warning+=" 无有效积分样本";
             if(acc.Lost>0)warning+=" 参考失锁或跟踪窗不足 "+acc.Lost+" 窗";
-            if(vector!=null && (raw<=threshold || noiseGroups<6))warning+=" 弱信号幅值可能偏高，相位不可靠";
+            if(vector!=null && (raw<=threshold || noiseGroups<6))warning+=incoherent?" 弱信号幅值仅供参考":" 弱信号幅值可能偏高，相位不可靠";
             if(incoherent && !(net>=0))warning+=" 无法估计修正幅值";
             if((acc.Lost>0 || search.Warning!="") && quality=="检出（估计）")quality="需复核";
             string stability=DiagnoseTone(points,density,o.Diagnose,external);
@@ -474,8 +486,8 @@ namespace Ni9239
             var summary=BaseSummary(s,first,last-first);
             summary["method"]=mode;summary["quality"]=quality;summary["warning"]=warning.Trim();
             summary["nominalFrequencyHz"]=o.Frequency;summary["referenceMode"]=single.ReferenceMode;
-            summary["fitHz"]=mode=="fixed"||incoherent?null:Optional(actual);
-            summary["offsetHz"]=mode=="fixed"||incoherent?null:Optional(offset);
+            summary["fitHz"]=mode=="fixed"?null:Optional(actual);
+            summary["offsetHz"]=mode=="fixed"?null:Optional(offset);
             summary["rms"]=Optional(rms);summary["peak"]=Optional(Math.Sqrt(2)*rms);
             summary["phaseDegrees"]=Optional(phase);summary["rawPower"]=Optional(raw);
             summary["netPower"]=Optional(net);summary["noisePower"]=Optional(noise);
@@ -490,13 +502,14 @@ namespace Ni9239
                 summary["searchUnit"]=o.SearchUnit;summary["halfWidthHz"]=o.HalfWidthHz();
                 summary["halfWidthPpm"]=o.HalfWidthHz()*1e6/o.Frequency;
                 summary["offsetPpm"]=offset*1e6/o.Frequency;
-                summary["crossValidation"]=search.Validation;summary["trainingHz"]=search.TrainHz;
+                summary["crossValidation"]=search.Validation;summary["trainingHz"]=Optional(search.TrainHz);
                 summary["phaseErrorDegrees"]=Optional(search.PhaseError);
                 summary["phaseCoherence"]=Optional(search.Coherence);
-                summary["localNoisePsd"]=Optional(search.LocalNoise*duration);
+                summary["localNoisePsd"]=Optional(incoherent?search.PowerPsd:search.LocalNoise*duration);
                 summary["localNoiseRms"]=Optional(Math.Sqrt(search.LocalNoise));
             }
-            summary["noiseModel"]=searching?"Maximum of segment differences and local Hann median, stationary noise approximation.":"Independent half-segment differences, stationary noise approximation; drift or correlated noise can bias estimates.";
+            if(incoherent)summary["segmentSeconds"]=search.PowerWidth/s.Rate;
+            summary["noiseModel"]=incoherent && Finite(search.PowerPsd)?"Segment Hann local median PSD, stationary noise approximation.":mode=="search"?"Maximum of segment differences and local Hann median, stationary noise approximation.":"Independent half-segment differences, stationary noise approximation; drift or correlated noise can bias estimates.";
 
             var result=new AnalysisResult{Kind="lockin",Summary=summary};
             string file=Path.Combine(directory,"lockin.csv");
@@ -513,11 +526,11 @@ namespace Ni9239
                 string suffix=","+ChannelMetadata.CsvText(ChannelMetadata.Unit(s,o.Channel))+","+ChannelMetadata.CsvText(ChannelMetadata.Name(s,o.Channel));
                 double start=(first-s.FirstSampleIndex)/s.Rate;
                 writer.WriteLine(string.Join(",",new[]{"summary",mode,Number(start),Number(start+duration),Number(n/s.Rate),
-                    Number(o.Frequency),incoherent||mode=="fixed"?"":Cell(actual),Cell(rms),Cell(Math.Sqrt(2)*rms),Cell(phase),
+                    Number(o.Frequency),mode=="fixed"?"":Cell(actual),Cell(rms),Cell(Math.Sqrt(2)*rms),Cell(phase),
                     Cell(raw),Cell(noise),Cell(net),Cell(err),Cell(rms),quality,warning,stability})+suffix+
                     (searching?","+string.Join(",",new[]{Cell(o.HalfWidthHz()),Cell(o.HalfWidthHz()*1e6/o.Frequency),
                         Cell(offset*1e6/o.Frequency),Cell(search.TrainHz),search.Validation,Cell(search.PhaseError),
-                        Cell(search.Coherence),Cell(search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9))+","+Cell(uncertainty)+","+Cell(relative));
+                        Cell(search.Coherence),Cell(incoherent?search.PowerPsd:search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9))+","+Cell(uncertainty)+","+Cell(relative));
                 foreach(var gap in acc.Gaps)
                 {
                     var cells=new string[ToneHeader.Split(',').Length];
@@ -538,7 +551,7 @@ namespace Ni9239
                         powerSum+=p.Power*p.N;samples+=p.N;validCount++;
                         if(Finite(p.Noise)){noiseSum+=p.Noise*p.N;used++;}
                     }
-                    if(incoherent)p.Cumulative=valid&&used>=3?Math.Sqrt((powerSum-noiseSum*validCount/used)/samples):double.NaN;
+                    if(incoherent)p.Cumulative=valid&&used>=(Finite(search.PowerPsd)?1:3)?Math.Sqrt((powerSum-noiseSum*validCount/used)/samples):double.NaN;
                     double angle=power>0?p.Phase*360/Turn:double.NaN;
                     double begin=i==0?0:points[i-1].End;
                     writer.WriteLine(string.Join(",",new[]{"segment",mode,Number(start+begin),Number(start+p.End),Number(p.N/s.Rate),
