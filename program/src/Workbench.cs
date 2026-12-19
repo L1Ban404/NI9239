@@ -230,6 +230,15 @@ namespace Ni9239
                     var primary=toneTable.Rows[toneTable.Rows.Count-1].Cells[1];
                     primary.Style.Font=resultBold;
                     primary.Style.ForeColor=Color.FromArgb(29,78,190);
+                    object estimate;
+                    string u=row.TryGetValue("rmsStandardUncertainty",out estimate)&&estimate!=null?
+                        Convert.ToDouble(estimate,Inv).ToString("G2",Inv):"—";
+                    var uncertainty=AddResult("标准不确定度",u=="—"?u:"± "+u+" "+unit);
+                    string hint=u=="—"?"需要至少六个有效噪声估计段和正的有效值。":
+                        "有效值的随机标准不确定度（k=1），不含仪器校准、时钟偏差及选错峰的影响。";
+                    if(!detected)hint+=" 当前结果仅供参考。";
+                    uncertainty.Cells[0].ToolTipText=hint;
+                    uncertainty.Cells[1].ToolTipText=uncertainty.Cells[1].Value+" · "+hint;
                     add(hasFit?(detected?"拟合频率":"候选频率"):"目标频率",hasFit?"fitHz":"nominalFrequencyHz","Hz");
                     if(mode!="power")add("相位","phaseDegrees","°");
                     string warning=Value(row,"warning");
@@ -244,7 +253,8 @@ namespace Ni9239
                     int m=Array.IndexOf(toneModes,mode);
                     if(m>=0)AddResult("测量模式",toneLabels[m]);
                     add("峰值","peak",unit);
-                    add("随机误差","errorRms",unit);
+                    add("相对不确定度","rmsRelativeUncertaintyPct","%");
+                    add("噪声模型误差","errorRms",unit);
                     add("噪声","noiseRms",unit);
                     if(hasFit){add("目标频率","nominalFrequencyHz","Hz");add("频偏","offsetHz","Hz");}
                     if(mode=="search")

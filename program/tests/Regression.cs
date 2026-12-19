@@ -48,8 +48,12 @@ class Regression
             if(row.ContainsKey("error"))throw new Exception(row["error"].ToString());
             if(result.Series.Count!=4)throw new Exception("series");
             if(!File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().StartsWith("summary,"))throw new Exception("summary row");
-            if(File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Any(line=>line.Split(',').Length!=29))
+            if(File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Any(line=>line.Split(',').Length!=31))
                 throw new Exception("CSV column count");
+            var exported=File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().Split(',');
+            if(row["rmsStandardUncertainty"]==null ? exported[29]!="" || exported[30]!="" :
+                exported[29]!=AnalysisEngine.Number((double)row["rmsStandardUncertainty"]) ||
+                exported[30]!=AnalysisEngine.Number((double)row["rmsRelativeUncertaintyPct"]))throw new Exception("uncertainty export");
             return row;
         }
         finally{Directory.Delete(dir,true);}
@@ -93,6 +97,12 @@ class Regression
         Check((string)burst["crossValidation"]!="通过" && !(burst["quality"].ToString().StartsWith("检出")),"first half transient veto");
         var shortRecord=Tone("search",1,0,0,0,3,512);
         Check(shortRecord["phaseCoherence"]==null && (string)shortRecord["quality"]=="证据不足","short record");
+        Check(lost["rmsStandardUncertainty"]==null && shortRecord["rmsStandardUncertainty"]==null,"unavailable uncertainty");
+        var noisy=Tone("fixed",10,0,0,.1,60,512,.1);
+        double u=(double)noisy["rmsStandardUncertainty"];
+        Check(u>0 && u>=(double)noisy["errorRms"] && Math.Abs((double)noisy["rmsRelativeUncertaintyPct"]-100*u/(double)noisy["rms"])<1e-9,"relative standard uncertainty");
+        Check((double)burst["rmsStandardUncertainty"]>0.0003,"between-segment fluctuation");
+        Check((double)Tone("fixed",10,0,0,.1,300,512,.1)["rmsStandardUncertainty"]<u,"longer integration lowers white noise uncertainty");
         int falsePeaks=0,weakHits=0,review=0;
         double psd=0;
         int runs=Environment.GetEnvironmentVariable("NI_LONG_TEST")=="1"?100:10;

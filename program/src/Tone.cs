@@ -379,7 +379,32 @@ namespace Ni9239
             return prefix+"较稳定";
         }
 
-        const string ToneHeader="row,method,start_s,end_s,effective_s,target_Hz,fit_Hz,rms,peak,phase_deg,raw_power,noise_power,net_power,error_rms,cumulative_rms,status,warning,stability,unit,alias,half_width_Hz,half_width_ppm,offset_ppm,training_Hz,cross_validation,phase_error_deg,phase_coherence,local_noise_psd,local_noise_rms";
+        // Weighted scatter of block contributions to the full-record estimate.
+        // Project onto the fitted direction before averaging, avoiding magnitude
+        // bias in low-SNR blocks. For corrected power use first-order propagation.
+        static double ToneUncertainty(List<TonePoint> blocks,TonePoint vector,bool power,
+            double rms,double modelError,int noiseGroups)
+        {
+            if(vector==null || noiseGroups<6 || !(rms>0) || !Finite(modelError))return double.NaN;
+            double sum=0,mean=0,scatter=0;
+            int count=0;
+            foreach(var p in blocks)
+            {
+                double value=power?p.Power-p.Noise:(p.X*vector.X+p.Y*vector.Y)/rms;
+                if(!Finite(value))continue;
+                double delta=value-mean;
+                sum+=p.N;
+                mean+=delta*p.N/sum;
+                scatter+=p.N*delta*(value-mean);
+                count++;
+            }
+            if(count<6)return double.NaN;
+            double u=Math.Sqrt(Math.Max(0,scatter)/(sum*(count-1)));
+            if(power)u/=2*rms;
+            return Math.Max(modelError,u);
+        }
+
+        const string ToneHeader="row,method,start_s,end_s,effective_s,target_Hz,fit_Hz,rms,peak,phase_deg,raw_power,noise_power,net_power,error_rms,cumulative_rms,status,warning,stability,unit,alias,half_width_Hz,half_width_ppm,offset_ppm,training_Hz,cross_validation,phase_error_deg,phase_coherence,local_noise_psd,local_noise_rms,rms_standard_uncertainty,rms_relative_uncertainty_pct";
         static string Cell(double value){return Finite(value)?Number(value):"";}
         static object Optional(double value){return Finite(value)?(object)value:null;}
         static AnalysisResult MeasureTone(SessionInfo s,MeasurementChannelOptions o,AnalysisOptions single,
@@ -418,6 +443,9 @@ namespace Ni9239
             double err=!incoherent?Math.Sqrt(noise/2):net>0?
                 Math.Sqrt(noise*(noise+2*net)/groups)/(2*rms):double.NaN;
 
+            double uncertainty=ToneUncertainty(good,vector,incoherent,rms,err,noiseGroups);
+            double relative=100*(uncertainty/rms);
+
             // Conservative screening under a stationary white-noise model.
             // Include candidate multiplicity, never assign a confidence percentage.
             double log=Math.Log(1000*search.Trials);
@@ -452,6 +480,8 @@ namespace Ni9239
             summary["phaseDegrees"]=Optional(phase);summary["rawPower"]=Optional(raw);
             summary["netPower"]=Optional(net);summary["noisePower"]=Optional(noise);
             summary["noiseRms"]=Optional(Math.Sqrt(noise));summary["errorRms"]=Optional(err);
+            summary["rmsStandardUncertainty"]=Optional(uncertainty);
+            summary["rmsRelativeUncertaintyPct"]=Optional(relative);
             summary["effectiveSeconds"]=n/s.Rate;summary["stability"]=stability;
             summary["validRows"]=groups;summary["invalidRows"]=points.Count-groups;
             summary["lostWindows"]=acc.Lost;summary["screeningThresholdPower"]=Optional(threshold);
@@ -487,7 +517,7 @@ namespace Ni9239
                     Cell(raw),Cell(noise),Cell(net),Cell(err),Cell(rms),quality,warning,stability})+suffix+
                     (searching?","+string.Join(",",new[]{Cell(o.HalfWidthHz()),Cell(o.HalfWidthHz()*1e6/o.Frequency),
                         Cell(offset*1e6/o.Frequency),Cell(search.TrainHz),search.Validation,Cell(search.PhaseError),
-                        Cell(search.Coherence),Cell(search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9)));
+                        Cell(search.Coherence),Cell(search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9))+","+Cell(uncertainty)+","+Cell(relative));
                 foreach(var gap in acc.Gaps)
                 {
                     var cells=new string[ToneHeader.Split(',').Length];
@@ -513,7 +543,7 @@ namespace Ni9239
                     double begin=i==0?0:points[i-1].End;
                     writer.WriteLine(string.Join(",",new[]{"segment",mode,Number(start+begin),Number(start+p.End),Number(p.N/s.Rate),
                         Number(o.Frequency),Cell(p.Hz),Cell(Math.Sqrt(power)),Cell(Math.Sqrt(2*power)),Cell(angle),
-                        Cell(power),Cell(p.Noise),Cell(power-p.Noise),"",Cell(p.Cumulative),valid?"有效段":"无效段",p.Reason,""})+suffix+new string(',',9));
+                        Cell(power),Cell(p.Noise),Cell(power-p.Noise),"",Cell(p.Cumulative),valid?"有效段":"无效段",p.Reason,""})+suffix+new string(',',11));
                     for(int j=0;j<4;j++)series[j].X[i]=start+(j==0?p.End:p.Time);
                     series[0].Y[i]=p.Cumulative;series[1].Y[i]=Math.Sqrt(power);
                     series[2].Y[i]=p.Hz-o.Frequency;series[3].Y[i]=angle;
