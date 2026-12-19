@@ -309,7 +309,7 @@ namespace Ni9239
                         Automatic = !manualView && Zoom == 1 && Pan == 0 };
                     plotReady = plot.Width > 1 && plot.Height > 1;
                     AxisTicks xt = FitXTicks(g, numberFont, xmin, xmax, plot.Width, scale);
-                    if(LogFrequency){xt.Offset=0;xt.Exponent=0;for(int j=0;j<xt.Values.Count;j++)xt.Labels[j]=Math.Pow(10,xt.Values[j]).ToString("G7",Inv);}
+                    if(LogFrequency){xt.Offset=0;xt.Exponent=0;for(int j=0;j<xt.Values.Count;j++)xt.Labels[j]=Math.Pow(10,xt.Values[j]).ToString("G12",Inv);}
 
                     if (showYTitle)
                     {
@@ -629,7 +629,7 @@ namespace Ni9239
             double ymin, double ymax, double rightMin, double rightMax, float line, float scale)
         {
             double targetX = xmin + (cursor.X - plot.Left) * (xmax - xmin) / plot.Width;
-            string x = "x  " + (LogFrequency?Math.Pow(10,targetX):targetX).ToString("G10", Inv);
+            string x = "x  " + (LogFrequency?Math.Pow(10,targetX):targetX).ToString("G14", Inv);
             string y = "y  " + (ymax - (cursor.Y - plot.Top) * (ymax - ymin) / plot.Height).ToString("G8", Inv);
             Curve nearest = null; int nearestIndex = -1; double nearestDistance = Double.PositiveInfinity;
             foreach (Curve curve in Curves)

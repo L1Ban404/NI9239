@@ -312,40 +312,21 @@ namespace Ni9239
                 if (channel != null && channel.Channel == o.Channel) { requestedSize = channelSettings.FftSize; break; }
             if(o.ChannelSettings==null){channelSettings.SpectrumMode="points";channelSettings.FftSize=requestedSize;channelSettings.FrequencyMinimum=0;channelSettings.FrequencyMaximum=s.Rate/2;}
             if (last - first < 64) throw new ArgumentException("频谱分析至少需要 64 个真实样本；请延长采样窗口或分析时段。");
-            var accumulator = new Spectrum(s.Rate,last-first,channelSettings,1); int size=accumulator.Size;
-            long count = 0; double signalMinimum = Double.PositiveInfinity, signalMaximum = Double.NegativeInfinity;
-            var fx = new FilterChain(s.ProcessingApplied ? new AnalysisOptions() : o, s.Rate);
-            foreach (SampleBlock b in Selected(s, first, last, dcOffsets, cancel))
-                for (int n = 0; n < b.Count; n++)
-                {
-                    double value = fx.Push(b.Data[b.Stride * n + o.Channel]);
-                    accumulator.Add(value, cancel); signalMinimum = Math.Min(signalMinimum, value); signalMaximum = Math.Max(signalMaximum, value);
-                    count++;
-                }
-            WelchResult spectrum = accumulator.Finish();
-            if (spectrum.Segments < 1) throw new ArgumentException("当前时段无法形成完整 FFT 段。");
-            string path = Path.Combine(dir, "spectrum.csv");
-            string alias = ChannelMetadata.Name(s, o.Channel), unit = ChannelMetadata.Unit(s, o.Channel);
-            using (StreamWriter w = Csv(path))
+            var summary=BaseSummary(s,first,last-first);
+            summary["channel"]=o.Channel;summary["channelName"]=SessionIO.ChannelLabel(s,o.Channel);
+            summary["requestedFftSize"]=requestedSize;summary["window"]="periodic Hann";
+            summary["frequencyPolicy"]=TargetBandFrequencyPolicy;
+            summary["psdUnits"]=ChannelMetadata.PsdUnit(ChannelMetadata.Unit(s,o.Channel))+", one-sided";
+            summary["detrend"]="subtract each segment mean";
+            summary["filter"]=o.Filter;
+            ChannelMetadata.Tag(summary,s,o.Channel);
+            string path=Path.Combine(dir,"spectrum.csv");
+            var result=new AnalysisResult{Kind=o.Kind,Summary=summary,OutputFiles=new[]{path}};
+            using(StreamWriter writer=Csv(path))
             {
-                w.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
-                for (int k = 0; k < spectrum.Frequency.Length; k++) if(spectrum.Frequency[k]<=channelSettings.FrequencyMaximum && spectrum.Frequency[k]>=channelSettings.FrequencyMinimum)
-                    w.WriteLine(Number(spectrum.Frequency[k]) + "," + Number(spectrum.Pxx[k]) + "," + Number(10 * Math.Log10(Math.Max(1e-30, spectrum.Pxx[k]))) + "," + DataCsvText(alias) + "," + DataCsvText(unit) + "," + DataCsvText(ChannelMetadata.PsdUnit(unit)));
+                writer.WriteLine("frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
+                result.Series.Add(WriteBand(s,channelSettings,first,last,writer,summary,o.MaxPlotPoints,false,cancel));
             }
-            var summary = BaseSummary(s, first, count);
-            summary["channel"] = o.Channel; summary["channelName"] = SessionIO.ChannelLabel(s, o.Channel); summary["requestedFftSize"] = requestedSize;
-            ChannelMetadata.Tag(summary, s, o.Channel);
-            summary["fftSize"] = size; summary["segments"] = spectrum.Segments; summary["window"] = "periodic Hann";
-            accumulator.Describe(summary);
-            summary["detrend"] = "subtract each segment mean"; summary["psdUnits"] = ChannelMetadata.PsdUnit(ChannelMetadata.Unit(s, o.Channel)) + ", one-sided";
-            summary["spectrumQuantity"] = "power spectral density; dB values are 10*log10(PSD/(1 configured-unit squared/Hz)); no numeric unit conversion";
-            summary["filter"] = o.Filter; summary["sampleSelection"] = "entire explicitly selected time interval; no silent truncation";
-            summary["accumulationPolicy"] = "streaming Welch; memory checked before allocation; incomplete final FFT segment excluded";
-            summary["spectralCoveredSamples"] = spectrum.Segments > 0 ? accumulator.Covered(spectrum.Segments) : 0;
-            SetTargetBandFrequency(summary, spectrum, count, signalMinimum, signalMaximum, channelSettings.FrequencyMinimum, channelSettings.FrequencyMaximum);
-            summary["frequencyPolicy"] = TargetBandFrequencyPolicy;
-            var result = new AnalysisResult { Kind = o.Kind, Summary = summary, OutputFiles = new[] { path } };
-            result.Series.Add(new AnalysisSeries { Name = alias + " Welch 功率谱密度", Alias = alias, Unit = unit, Domain = "frequency", Channel = o.Channel, XLabel = "频率 (Hz)", YLabel = ChannelMetadata.PsdLabel(unit), X = spectrum.Frequency, Y = spectrum.Pxx.Select(v => 10 * Math.Log10(Math.Max(1e-30, v))).ToArray() });
             return result;
         }
 

@@ -124,7 +124,9 @@ acquire 默认已生成处理后的正式会话。需要添加函数、去直流
 
 若使用函数，acquire/watch 的共用 data 配置必须包含其 VirtualChannels。
 
-## v2 分析参数
+## v2.1 分析参数
+
+full 模式对所选时间区间使用固定 Δf = 实际采样率 / 选段点数。将 FrequencyMinimum、FrequencyMaximum 缩至关注区间即可局部分析。结果中的 enbwHz 为等效噪声带宽，frequencyTiles 为完整选段扫描次数（每通道）。
 
 按通道设置 TimeEnabled、StatsEnabled、PsdEnabled，省略时均为 false。Enabled 只控制滤波。显式指定 --kind stats 可直接计算统计。--kind data 推荐传入 configs/data.json。GUI 合并配置的 analyses.data 和 analyses.lockin 可分别作为 CLI 配置对象。
 

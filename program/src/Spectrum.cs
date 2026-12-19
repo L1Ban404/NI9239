@@ -61,8 +61,8 @@ namespace Ni9239
             double wanted=option.SpectrumMode=="full"?samples:
                 option.SpectrumMode=="points"?option.FftSize:target>0?Math.Ceiling(rate/target):samples;
             // Include output arrays for concurrent channels and transient Bluestein scratch.
-            long budget=Math.Min(2147483648L,Math.Max(0L,(long)(new Microsoft.VisualBasic.Devices.ComputerInfo().AvailablePhysicalMemory/2)));
-            long limit=budget/(160+96*Math.Max(1,channels));
+            long budget=BandSpectrum.Budget;
+            long limit=Math.Min(1L<<26,budget/256);
             if(Math.Min(samples,Math.Max(64,wanted))>limit)
                 throw new ArgumentException("频谱内存预算不足。请缩小频段或选择 Welch，目标间隔至少 "+(rate/Math.Max(1,limit)).ToString("G6")+" Hz。");
             Size=(int)Math.Min(samples,Math.Max(64,wanted));

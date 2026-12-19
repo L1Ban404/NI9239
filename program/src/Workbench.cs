@@ -37,6 +37,7 @@ namespace Ni9239
             input.Controls.Add(psd);input.Controls.Add(stats);
             input.Controls.SetChildIndex(psd,2);input.Controls.SetChildIndex(stats,3);
             input.SetFlowBreak(input.Controls[0],true);input.SetFlowBreak(stats,true);
+            frequencyMin.Increment=frequencyMax.Increment=.001m;
             method.Items.AddRange(new object[]{"全记录 · 高分辨率","Welch · 目标间隔","原采样率 · 点数"});
             method.SelectedIndex=0;
             Field(freq,"计算模式",method,dataControls);Field(freq,"重叠率 %",overlap,dataControls);
@@ -64,11 +65,46 @@ namespace Ni9239
             if(double.TryParse(resolution.Text,NumberStyles.Float,Inv,out hz)&&hz>0&&Finite(hz))c.TargetHz=hz;
             else if(method.SelectedIndex==1){captureStatus.Text="目标频率间隔须为正数，仍使用上次有效设置。";resolution.Text=c.TargetHz.ToString("G12",Inv);}
         }
+        void ShowBandInfo(Dictionary<string,object> row,int c)
+        {
+            string text=ResultChannelName(row,c)+"  ·  "+Value(row,"effectiveSeconds")+" s  ·  Δf "+
+                Value(row,"resolutionHz")+" Hz  ·  ENBW "+Value(row,"enbwHz")+" Hz  ·  "+
+                Value(row,"segments")+" 段  ·  "+Value(row,"effectiveRateHz")+" S/s";
+            if(row.ContainsKey("spectrumError"))text=Value(row,"spectrumError")+"  ·  "+text;
+            dataStatus.Text=text;
+            tips.SetToolTip(dataStatus,text+"  ·  "+Value(row,"fftSize")+" 点");
+        }
+        void ZoomBand()
+        {
+            if(!psd.Checked || frequencyPlot.Curves.Count==0)
+            {
+                captureStatus.Text="请选择已显示频谱的通道。";return;
+            }
+            var view=frequencyPlot.GetViewConfiguration();
+            if(!view.ContainsKey("xMinimum"))return;
+            double a=(double)view["xMinimum"],b=(double)view["xMaximum"];
+            if(frequencyPlot.LogFrequency){a=Math.Pow(10,a);b=Math.Pow(10,b);}
+            decimal lo=Math.Max(0,Math.Floor((decimal)a*1000000000m)/1000000000m);
+            decimal hi=Math.Min(25000,Math.Ceiling((decimal)b*1000000000m)/1000000000m);
+            if(hi<=lo)return;
+            suppress=true;
+            try{frequencyMin.Value=lo;frequencyMax.Value=hi;method.SelectedIndex=0;}
+            finally{suppress=false;}
+            SaveEditor();SyncPanels();
+            captureStatus.Text="已将当前通道的分析与导出范围设为 "+lo+" 至 "+hi+" Hz。";
+        }
         void BuildWorkbench()
         {
             ConfigureStatistics(); statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
             dataStatus.Dock=DockStyle.Top;dataStatus.AutoSize=false;dataStatus.Height=29;dataStatus.AutoEllipsis=true;
-            var frequencyArea=new Panel();frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
+            var frequencyArea=new Panel();
+            var refine=Button("精算当前视野",ZoomBand);refine.AutoSize=false;refine.MinimumSize=Size.Empty;
+            refine.Padding=Padding.Empty;refine.Size=new Size(132,28);refine.Location=new Point(120,1);
+            frequencyArea.Controls.Add(refine);dataControls.Add(refine);
+            frequencyArea.Resize+=delegate{refine.Left=Math.Max(120,frequencyArea.ClientSize.Width-214);};
+            refine.Left=120;refine.BringToFront();
+            tips.SetToolTip(refine,"框选后，将当前通道切换到全记录模式，并按可视频带计算和导出。");
+            frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
             var lockArea=new Panel();lockSummary.Dock=DockStyle.Right;lockSummary.Width=245;
             lockArea.Controls.Add(lockPlot);lockArea.Controls.Add(lockSummary);
             panes.AddRange(new Control[]{timePlot,frequencyArea,lockArea,statisticsPanel});
