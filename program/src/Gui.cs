@@ -68,16 +68,16 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.5.0";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.5.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(20,10,20,8);
+            FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(12,4,12,3);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
             devices.Margin=new Padding(0,5,14,0);deviceBar.Controls.Add(devices);Button refresh=Button("刷新设备",RefreshDevices);refresh.Margin=new Padding(0,0,16,0);deviceBar.Controls.Add(refresh);idleButtons.Add(refresh);
             connection.Margin=new Padding(0,9,0,0);connection.ForeColor=Color.FromArgb(5,130,102);deviceBar.Controls.Add(connection);samplingControls.Add(devices);
             FlowLayoutPanel sampleBar=BuildSampling();
             BuildData();BuildLock();BuildWorkbench();
 
-            FlowLayoutPanel footer=Bar();footer.Dock=DockStyle.Bottom;footer.Padding=new Padding(20,5,12,10);
+            FlowLayoutPanel footer=Bar();footer.Dock=DockStyle.Bottom;footer.Padding=new Padding(12,3,12,4);
             sessionLabel.Margin=new Padding(0,0,0,5);footer.Controls.Add(sessionLabel);footer.SetFlowBreak(sessionLabel,true);
             save=Button("保存全部数据与配置",SaveAll);Button open=Button("打开记录",OpenSession),load=Button("加载分析配置",LoadConfig);reset=Button("重置分析",ResetCurrentWindow);
             foreach(Button b in new[]{save,open,load,reset}){b.Margin=new Padding(0,0,8,0);footer.Controls.Add(b);}idleButtons.Add(open);idleButtons.Add(load);
@@ -113,15 +113,15 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void Field(FlowLayoutPanel bar,string title,Control control,List<Control> group)
         {
-            int width=Math.Max(control.Width,TextRenderer.MeasureText(title,Font).Width+3);Panel field=new Panel{Size=new Size(width,52),Margin=new Padding(0,0,12,3)};
+            int width=Math.Max(control.Width,TextRenderer.MeasureText(title,Font).Width+3);Panel field=new Panel{Size=new Size(width,52),Margin=new Padding(0,0,7,2)};
             field.Controls.Add(new Label{Text=title,AutoSize=false,Size=new Size(width,20),ForeColor=Color.FromArgb(100,116,139)});control.Location=new Point(0,22);control.Width=width;control.AccessibleName=title;field.Controls.Add(control);bar.Controls.Add(field);if(group!=null)group.Add(control);
         }
         void Hint(FlowLayoutPanel bar,Label label){if(bar.Controls.Count>0)bar.SetFlowBreak(bar.Controls[bar.Controls.Count-1],true);label.Margin=new Padding(0,2,0,0);bar.Controls.Add(label);bar.SetFlowBreak(label,true);bar.SizeChanged+=delegate{label.MaximumSize=new Size(Math.Max(250,bar.ClientSize.Width-30),0);};}
 
         FlowLayoutPanel BuildSampling()
         {
-            FlowLayoutPanel bar=Bar();bar.Padding=new Padding(20,2,12,8);
-            mode.Items.AddRange(new object[]{"单次采样","持续采样 · 窗口循环"});mode.SelectedIndex=0;seconds.Maximum=31536000;coupling.Items.AddRange(new object[]{"直流 DC","交流 AC · 去直流"});coupling.SelectedIndex=0;format.Items.AddRange(new object[]{"csv","bin"});format.SelectedIndex=1;
+            FlowLayoutPanel bar=Bar();bar.Padding=new Padding(12,1,12,4);
+            mode.Items.AddRange(new object[]{"单次采样","持续采样 · 窗口循环"});mode.SelectedIndex=0;seconds.Maximum=31536000;coupling.Items.AddRange(new object[]{"直流 DC","交流 AC · 去直流"});coupling.SelectedIndex=0;format.Items.AddRange(new object[]{"csv","bin"});format.SelectedIndex=0;
             Field(bar,"采样模式",mode,samplingControls);Field(bar,"采样率 / S/s",rate,samplingControls);Field(bar,"时长 / s",seconds,samplingControls);Field(bar,"保存格式",format,samplingControls);
             FlowLayoutPanel enabledChannels=new FlowLayoutPanel{Width=220,Height=27,WrapContents=false};for(int c=0;c<4;c++){int physical=c;CheckBox check=new CheckBox{Text="ai"+c,Checked=true,AutoSize=true,ForeColor=ChannelColor(c),Margin=new Padding(0,2,10,0)};acquisitionChecks[c]=check;enabledChannels.Controls.Add(check);check.CheckedChanged+=delegate{CaptureChannelsChanged(physical);};}Field(bar,"采集通道",enabledChannels,samplingControls);
             FlowLayoutPanel functionBar=Bar();FlowLayoutPanel functions=new FlowLayoutPanel{Width=330,WrapContents=false,Height=32};addFunction=Button("插入函数",delegate{EditFunction(-1);});editFunction=Button("编辑",delegate{EditFunction(virtualSelector.SelectedIndex);});foreach(Button b in new[]{addFunction,editFunction}){b.MinimumSize=new Size(0,27);b.Margin=new Padding(0,0,5,0);b.Padding=new Padding(4,0,4,0);}virtualSelector.Margin=new Padding(0,2,5,0);virtualActive.Margin=new Padding(0,4,5,0);functions.Controls.Add(addFunction);functions.Controls.Add(virtualSelector);functions.Controls.Add(virtualActive);functions.Controls.Add(editFunction);functions.Width=286;Field(functionBar,"函数通道",functions,null);AddSection("函数通道",functionBar,false);virtualSelector.SelectedIndexChanged+=delegate{if(suppress)return;RefreshFunctionFields();};virtualActive.CheckedChanged+=delegate{if(!suppress)ToggleFunction();};RefreshFunctionFields();
@@ -159,7 +159,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             resolution.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Enter){CommitResolution();timePlot.Focus();e.SuppressKeyPress=true;}};
             foreach(NumericUpDown number in new[]{from,to})number.ValueChanged+=delegate{if(!suppress){UpdateRangeFields();ParametersChanged();}};
             statisticsPanel=new Panel{Dock=DockStyle.Bottom,Height=164,BackColor=Color.White,Padding=new Padding(0,5,0,0)};
-            AddSection("通道与输入",preprocess,true);AddSection("频谱与时间区间",spectrum,false);
+            AddSection("通道与输入",preprocess,true);AddSection("频谱与时间区间",spectrum,true);
 
 }
 
@@ -196,8 +196,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
                 SaveMeasurementEditor("lockin");
             };
             Field(bar,"显示曲线",lockQuantity,null);
-            toneDetails=AddDetails(bar,delegate{showToneDetails=!showToneDetails;UpdateMeasurementFields();});
-            tips.SetToolTip(toneDetails,"默认使用整段记录并自动分段。需要排除起始瞬态或调整分段时长时再展开。");
+            bar.SetFlowBreak(lockQuantity.Parent,true);
             Field(bar,"起点 / s",toneStart,measurementControls);
             Field(bar,"终点 s（0末尾）",toneEnd,measurementControls);
             Field(bar,"分段 s（0自动）",segmentTime,measurementControls);
@@ -306,10 +305,8 @@ internal sealed class EditorCommitFilter : IMessageFilter
             foreach(Control c in new Control[]{referenceMode,frequency,tracking,segmentTime,searchWidth,searchUnit,toneStart,toneEnd})c.Enabled=on;
             int m=referenceMode.SelectedIndex;
             referenceChannel.Parent.Visible=m==2;
-            tracking.Parent.Visible=showToneDetails&&m==2;
-            toneStart.Parent.Visible=toneEnd.Parent.Visible=segmentTime.Parent.Visible=showToneDetails;
-            bool custom=segmentTime.Value>0 || (m==2 && tracking.Value>0);
-            toneDetails.Text=(showToneDetails?"−  ":"＋  ")+"高级设置 · "+IntervalText(toneStart.Value,toneEnd.Value)+(custom?" · 自定义":"");
+            tracking.Parent.Visible=m==2;
+            toneStart.Parent.Visible=toneEnd.Parent.Visible=segmentTime.Parent.Visible=lockVisible.Checked;
             referenceChannel.Enabled=on&&referenceChannel.Items.Count>0;
             searchWidth.Parent.Visible=searchUnit.Parent.Visible=searchRange.Visible=m==0||m==3;
             decimal hz=searchUnit.SelectedIndex==1?searchWidth.Value*frequency.Value/1000000m:searchWidth.Value;
@@ -495,12 +492,12 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void Post(Action action){if(!IsDisposed&&IsHandleCreated)BeginInvoke(action);}
         void ResetCurrentWindow(){if(busy){if(!continuous&&!analyzing)return;pendingReset=0;Stop();reset.Enabled=false;captureStatus.Text="正在停止并清理缓存，随后重置当前窗口……";return;}ResetPage(0);}
-        void ResetPage(int page){showToneDetails=showRangeDetails=false;ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;if(lastSession==null||!lastSession.ProcessingApplied)foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}RestoreAppliedProcessing();SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
+        void ResetPage(int page){showRangeDetails=false;ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;if(lastSession==null||!lastSession.ProcessingApplied)foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}RestoreAppliedProcessing();SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
 
         void OpenSession()
         {
             if(busy)return;using(var dialog=new OpenFileDialog{Filter="会话 / 实验 JSON|session.json;workspace.json|JSON|*.json"}){if(dialog.ShowDialog(this)!=DialogResult.OK)return;string path=dialog.FileName;if(Path.GetFileName(path).Equals("workspace.json",StringComparison.OrdinalIgnoreCase)){var manifest=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(path));object entry;if((!manifest.TryGetValue("dataSession",out entry)&&!manifest.TryGetValue("rawSession",out entry))||entry==null)throw new ArgumentException("该实验没有数据会话。");string parent=Path.GetDirectoryName(path);path=Path.GetFullPath(Path.Combine(parent,Convert.ToString(entry,Inv)));if(!path.StartsWith(parent+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("数据会话路径无效。");}
-                if(ExperimentWorkspace.IsScratchPath(path))throw new InvalidOperationException("请打开已保存的数据会话，临时采集缓存由程序自动管理。");string selected=path;bool owned=false;Work(delegate(CancellationToken token){return SessionIO.Load(selected,token);},delegate(object value){if(owned){results.Clear();continuousResults.Clear();displayedData=lastLock=null;lastSession=currentShort=null;dirty=false;}else ClearCurrent(true);SessionInfo session=(SessionInfo)value;suppress=true;try{activeMode=0;mode.SelectedIndex=0;seconds.Minimum=.001m;seconds.Maximum=31536000;session.Mode="short";format.SelectedItem=session.Format;SetNumber(seconds,session.SampleCount/session.Rate);rate.Text=session.RateRequested.ToString("G10",Inv);from.Value=to.Value=0;}finally{suppress=false;}ApplySession(session,owned);if(currentShort!=null&&currentShort.SampleCount>0)RequestAutomaticAnalysis();});}
+                if(ExperimentWorkspace.IsScratchPath(path))throw new InvalidOperationException("请打开已保存的数据会话，临时采集缓存由程序自动管理。");string selected=path;bool owned=false;Work(delegate(CancellationToken token){return SessionIO.Load(selected,token);},delegate(object value){if(owned){results.Clear();continuousResults.Clear();displayedData=lastLock=null;lastSession=currentShort=null;dirty=false;}else ClearCurrent(true);SessionInfo session=(SessionInfo)value;suppress=true;try{activeMode=0;mode.SelectedIndex=0;seconds.Minimum=.001m;seconds.Maximum=31536000;session.Mode="short";SetNumber(seconds,session.SampleCount/session.Rate);rate.Text=session.RateRequested.ToString("G10",Inv);from.Value=to.Value=0;}finally{suppress=false;}ApplySession(session,owned);if(currentShort!=null&&currentShort.SampleCount>0)RequestAutomaticAnalysis();});}
         }
         Dictionary<string,AnalysisOptions> Configurations(){return new Dictionary<string,AnalysisOptions>{{"data",DataOptions()},{"lockin",MeasurementOptions("lockin")}};}
         void SaveAll()

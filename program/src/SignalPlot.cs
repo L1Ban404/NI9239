@@ -27,7 +27,7 @@ namespace Ni9239
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static readonly Color Ink = Color.FromArgb(31, 41, 55);
         private static readonly Color Muted = Color.FromArgb(107, 117, 132);
-        private static readonly Color Grid = Color.FromArgb(235, 239, 244);
+        private static readonly Color Grid = Color.FromArgb(224, 230, 238);
         public List<Curve> Curves = new List<Curve>();
         public bool LogFrequency;
         public string XLabel = "时间 / s", YLabel = "电压 / V", Caption = "等待采集";
@@ -251,7 +251,7 @@ namespace Ni9239
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float scale = Math.Max(.75f, g.DpiX / 96f);
-                float pad = 16 * scale;
+                float pad = 9 * scale;
                 using (Font numberFont = new Font("Segoe UI", Math.Max(8, Font.SizeInPoints - .5f)))
                 using (Font titleFont = new Font(Font, FontStyle.Bold))
                 {
@@ -260,14 +260,16 @@ namespace Ni9239
                     float available = Math.Max(1, Width - 2 * pad);
                     bool compact = Height < 225 * scale;
                     float headerBottom = pad;
+                    float headerWidth = available;
+                    if (Controls.Count > 0) headerWidth = Math.Max(1, available - 80 * scale);
                     bool anyCurves = Curves != null && Curves.Count > 0;
                     if (!compact || !anyCurves)
                     {
                         DrawText(g, Caption, titleFont, Ink,
-                            new RectangleF(pad, headerBottom, available, line));
+                            new RectangleF(pad, headerBottom, headerWidth, line));
                         headerBottom += line + 6 * scale;
                     }
-                    headerBottom += DrawLegend(g, pad, headerBottom, available, line, scale, compact);
+                    headerBottom += DrawLegend(g, pad, headerBottom, headerWidth, line, scale, compact);
 
                     double xmin, xmax, ymin, ymax;
                     bool hasData = GetDataBounds(out xmin, out xmax, out ymin, out ymax);
@@ -279,8 +281,8 @@ namespace Ni9239
                     }
 
                     // Labels occupy their own rows; the plot never shares space with title, legend or units.
-                    float top = headerBottom + line + 12 * scale;
-                    float bottomSpace = tickLine + line + 25 * scale;
+                    float top = headerBottom + line + 8 * scale;
+                    float bottomSpace = tickLine + line + 18 * scale;
                     bool showYTitle = true, showXTitle = true;
                     float minimumPlot = Math.Max(24 * scale, tickLine * 1.5f);
                     if (Height - top - bottomSpace < minimumPlot)
@@ -348,7 +350,7 @@ namespace Ni9239
                         g.DrawRectangle(framePen, plot.X, plot.Y, plot.Width, plot.Height);
                     }
                     if (showXTitle) DrawText(g, AxisTitle(XLabel, xt), Font, Muted,
-                        new RectangleF(plot.Left, plot.Bottom + tickLine + 14 * scale, plot.Width, line),
+                        new RectangleF(plot.Left, plot.Bottom + tickLine + 10 * scale, plot.Width, line),
                         StringAlignment.Center);
 
                     GraphicsState clipped = g.Save();
