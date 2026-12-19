@@ -28,10 +28,9 @@ $manifest = [ordered]@{ schemaVersion=1; version=$version; builtUtc=[DateTime]::
 $manifestPath = Join-Path $output 'release-manifest.json'
 [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 
-# Explicit payload: never walk driver caches, experiment data or the whole repository.
-$payload = @('README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'VERSION', 'CHANGELOG.md', 'program/README.md', 'program/CLI.md', 'driver/README.md', 'driver/最小安装教程.md', 'driver/Prepare-Driver.ps1', 'driver/Install-Driver.ps1', 'driver/Verify-Driver.ps1')
+# Keep the portable package limited to runtime files, examples and the quick start.
+$payload = @('README.md', 'LICENSE', 'VERSION')
 $payload += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'configs') -Filter '*.json' -File | ForEach-Object { 'program/configs/' + $_.Name })
-$payload += @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'docs') -Recurse -Filter '*.md' -File | ForEach-Object { $_.FullName.Substring($projectRoot.Length + 1).Replace('\','/') })
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipPath = Join-Path $output ('NI9239-v' + $version + '-win-x64.zip')
 $stream = [IO.File]::Open($zipPath, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
@@ -58,7 +57,7 @@ try {
         try { $hash = [BitConverter]::ToString($hasher.ComputeHash($entryStream)).Replace('-','').ToLowerInvariant() } finally { $entryStream.Dispose(); $hasher.Dispose() }
         if ($hash -ne $item.sha256) { throw ('Packaged SHA256 mismatch: ' + $item.file) }
     }
-    if (@($archive.Entries | Where-Object { $_.FullName -match '(^|/)(data|logs|installers|packages|src)(/|$)|本机安装状态|Packages\.official' }).Count -gt 0) { throw 'Unexpected local-only file in release package.' }
+    if (@($archive.Entries | Where-Object { $_.FullName -match '(^|/)(data|logs|installers|packages|src|driver|docs)(/|$)|本机安装状态|Packages\.official' }).Count -gt 0) { throw 'Unexpected local-only file in release package.' }
 } finally { $archive.Dispose() }
 $checksums = @($zipPath, $manifestPath) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_) }
 $checksumsPath = Join-Path $output 'SHA256SUMS.txt'

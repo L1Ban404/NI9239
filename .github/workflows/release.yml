@@ -47,8 +47,6 @@ jobs:
             Write-Host "Release $tag already exists; published assets are left unchanged."
             exit 0
           }
-          $notes = Join-Path 'docs/releases' ($tag + '.md')
-          if (!(Test-Path -LiteralPath $notes)) { throw 'Versioned release notes are missing.' }
           $assets = @((Join-Path artifacts ('NI9239-' + $tag + '-win-x64.zip')), 'artifacts/release-manifest.json', 'artifacts/SHA256SUMS.txt')
-          & gh release create $tag @assets --repo $env:GH_REPO --target $env:GITHUB_SHA --title ("NI9239 $tag") --notes-file $notes --latest
+          & gh release create $tag @assets --repo $env:GH_REPO --target $env:GITHUB_SHA --title ("NI9239 $tag") --notes-file README.md --latest
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
