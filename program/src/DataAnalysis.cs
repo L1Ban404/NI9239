@@ -38,7 +38,7 @@ namespace Ni9239
         private const string TargetBandFrequencyPolicy = "frequencyHz and compatible peakFrequencyHz identify the highest positive finite non-DC PSD bin within the channel's inclusive FrequencyMinimum/FrequencyMaximum target band; no interpolation or zero padding; ties select the lower bin; unavailable results are null with frequencyValid=false and frequencyReason";
         private static AnalysisSeries WriteBand(SessionInfo session, ChannelProcessingOptions channel,
             long first,long last,StreamWriter writer,Dictionary<string,object> metric,int maxPoints,
-            bool includeChannel,CancellationToken cancel)
+            bool includeChannel,CancellationToken cancel,double[] cached=null)
         {
             int c=channel.Channel;
             string alias=ChannelMetadata.Name(session,c),unit=ChannelMetadata.Unit(session,c);
@@ -46,6 +46,17 @@ namespace Ni9239
             string suffix=","+DataCsvText(alias)+","+DataCsvText(unit)+","+DataCsvText(ChannelMetadata.PsdUnit(unit));
             double min=double.PositiveInfinity,max=double.NegativeInfinity;
             Action<Action<double>> scan=consume=>{
+                if(cached!=null)
+                {
+                    for(int i=0;i<cached.Length;i++)
+                    {
+                        if((i&8191)==0)cancel.ThrowIfCancellationRequested();
+                        double x=cached[i];
+                        if(x<min)min=x;if(x>max)max=x;
+                        consume(x);
+                    }
+                    return;
+                }
                 long read=0;
                 foreach(SampleBlock block in Selected(session,first,last,null,cancel))
                 {
@@ -148,6 +159,12 @@ namespace Ni9239
             if(!enabled.Any(x=>x))return new AnalysisResult{Kind="data",Summary=BaseSummary(session,first,count)};
             string processedFile = Path.Combine(directory, "processed.csv");
             bool readTime=options.StoreTimeSeriesCsv || settings.Any(x=>x.TimeEnabled||x.StatsEnabled);
+            // Retain only requested PSD inputs when waveform/statistics already
+            // read them. Bound scratch across channels; long records stream.
+            var cached=new double[channelCount][];
+            int requested=spectra.Count(x=>x);
+            if(readTime && requested>0 && count<=Math.Min(32L<<20,BandSpectrum.Budget/16)/(8*requested))
+                for(int c=0;c<channelCount;c++)if(spectra[c])cached[c]=new double[count];
             long processed = readTime?0:count;
             if(readTime)
             using (StreamWriter writer = options.StoreTimeSeriesCsv ? Csv(processedFile) : null)
@@ -166,6 +183,7 @@ namespace Ni9239
                             // Shared preprocessing has already applied coupling/filter exactly once.
                             double value = block.Data[n * block.Stride + c];
                             if (!Finite(value)) throw new InvalidDataException(SessionIO.ChannelLabel(session, c) + " 处理后数据出现非有限值。");
+                            if(cached[c]!=null)cached[c][processed]=value;
                             if(settings[c].StatsEnabled) statistics[c].Add(value);
                             if (timePlots[c] != null) timePlots[c].Add(time, value);
                             if (writer != null && enabled[c]) writer.Write("," + Number(value));
@@ -216,7 +234,7 @@ namespace Ni9239
                             Domain = "time", Channel = c, XLabel = "时间 / s", YLabel = "信号 / " + ChannelMetadata.UnitText(unit),
                             X = timePlots[c].X.ToArray(), Y = timePlots[c].Y.ToArray() });
                     }
-                    if(spectra[c]) result.Series.Add(WriteBand(session,channel,first,last,spectrumWriter,metric,options.MaxPlotPoints,true,cancel));
+                    if(spectra[c]) result.Series.Add(WriteBand(session,channel,first,last,spectrumWriter,metric,options.MaxPlotPoints,true,cancel,cached[c]));
 
                     Dictionary<string, object> row = new Dictionary<string, object>(metric);
                     row["enabled"] = enabled[c]; row["valid"] = enabled[c] && (accumulator.Count>0 || timePlots[c]!=null || spectra[c]);

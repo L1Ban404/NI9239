@@ -80,6 +80,11 @@ class Regression
         Check((int)gap["lostWindows"]>0 && (double)gap["effectiveSeconds"]<21,"reference gap");
         var power=Tone("power",10,0,0,0,30,1024);
         Check(Math.Abs((double)power["peak"]-.01)<1e-8 && power["phaseDegrees"]==null,"phase reversals");
+        // Nonuniform last centre, as in a partially filled reference group.
+        double[] centers=Enumerable.Range(0,1025).Select(i=>(i-512.0)/50000).ToArray();
+        centers[1024]-=.3/50000;
+        var fit=ReferenceEstimator.Fit(centers,centers.Select(t=>.7+.03*Math.Cos(2*Math.PI*97.123*t+.43)).ToArray(),97.123);
+        Check(Math.Abs(fit.Peak-.03)<1e-11 && fit.Residual<1e-20,"nonuniform reference tail");
         var defaults=new MeasurementChannelOptions();
         Check(!defaults.Enabled && defaults.Method=="search" && defaults.SearchHz==.01,"default search, disabled");
         var json=new System.Web.Script.Serialization.JavaScriptSerializer();
@@ -259,6 +264,16 @@ class Regression
         if(args.Length==0)return;
         var source=SessionIO.Load(args[0]);
         string root=Path.Combine(Path.GetTempPath(),"ni-check-"+Guid.NewGuid().ToString("N"));
+        foreach(string spectrumMode in new[]{"full","welch"})
+        {
+            var channel=new ChannelProcessingOptions{Channel=0,PsdEnabled=true,SpectrumMode=spectrumMode,TargetHz=2};
+            var mixed=new AnalysisOptions{Kind="data",StartSeconds=.003,EndSeconds=1.913,ChannelSettings=new[]{channel}};
+            var a=AnalysisEngine.Run(source,mixed,Path.Combine(root,spectrumMode+"-stream"),token);
+            channel.StatsEnabled=channel.TimeEnabled=true;
+            var b=AnalysisEngine.Run(source,mixed,Path.Combine(root,spectrumMode+"-cache"),token);
+            Check(File.ReadAllBytes(a.OutputFiles.First(f=>f.EndsWith("spectrum.csv"))).SequenceEqual(
+                  File.ReadAllBytes(b.OutputFiles.First(f=>f.EndsWith("spectrum.csv")))),"cached spectrum vs streaming "+spectrumMode);
+        }
         var settings=new AnalysisOptions{Kind="data",ChannelSettings=new[]{new ChannelProcessingOptions{Channel=0,StatsEnabled=true}}};
         var data=AnalysisEngine.Run(source,settings,Path.Combine(root,"stats"),token);
         Check(!data.OutputFiles.Any(f=>f.EndsWith("spectrum.csv"))&&data.Series.Count==0,"statistics only");

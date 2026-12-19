@@ -68,7 +68,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.4.0";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.5.0";Size=new Size(1420,960);MinimumSize=new Size(1080,800);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(20,10,20,8);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
@@ -184,7 +184,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             Field(bar,"搜索半宽",searchWidth,measurementControls);
             Field(bar,"单位",searchUnit,measurementControls);
             Hint(bar,searchRange);
-            tips.SetToolTip(searchWidth,"只搜索目标频率两侧的指定范围。尽量覆盖实际频偏，避免纳入邻近干扰。");
+            tips.SetToolTip(searchWidth,"半宽应覆盖预期频偏并尽量避开邻频干扰。检出表示带内存在候选分量，无法确认信号来源。");
             tips.SetToolTip(searchUnit,"切换单位会换算现有半宽。ppm 表示相对目标频率的百万分比。");
             searchUnit.SelectedIndexChanged+=delegate{
                 if(suppress)return;

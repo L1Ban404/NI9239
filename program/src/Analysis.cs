@@ -225,6 +225,17 @@ namespace Ni9239
                 int z = (int)Math.Min(b.Count, last - b.StartIndex);
                 if (z <= a) continue;
                 if (b.StartIndex + a != expected) throw new InvalidDataException("分析选段出现样本索引缺口或重叠。");
+                // ReadForAnalysis owns a fresh buffer for each block. Only slice
+                // the two boundary blocks. Preserve processed-channel clip semantics.
+                if(a==0 && z==b.Count && b.Data.Length==b.Count*b.Stride)
+                {
+                    for(int i=0;i<b.Data.Length;i++)
+                        if(!Finite(b.Data[i]))throw new InvalidDataException("输入数据包含非有限值。");
+                    if(b.Clipped==null && s.ProcessingApplied)b.Clipped=new bool[b.Data.Length];
+                    expected+=b.Count;
+                    yield return b;
+                    continue;
+                }
                 double[] data = new double[(z - a) * b.Stride];
                 Array.Copy(b.Data, a * b.Stride, data, 0, data.Length);
                 bool[] clipped = null;
@@ -779,12 +790,29 @@ namespace Ni9239
             return Fit(t, y, (a + b) / 2);
         }
 
+        static void Basis(ref AnalysisEngine.Oscillator osc,int i,double[] t,double dt,
+            double frequency,double origin,out double c,out double s)
+        {
+            osc.Step(i,origin);
+            c=osc.C;s=osc.S;
+            if(Math.Abs(t[i]-t[0]-i*dt)*frequency>1e-13)
+            {
+                double angle=2*Math.PI*frequency*t[i];
+                c=Math.Cos(angle);s=Math.Sin(angle);
+            }
+        }
+
         internal static SineFit Fit(double[] t, double[] y, double frequency)
         {
+            // Reference windows have uniform group centres except for a
+            // possible short last group. Use exact angles at non-grid points.
+            double angle0=2*Math.PI*frequency*t[0],dt=t.Length>1?t[1]-t[0]:0;
+            var oscillator=new AnalysisEngine.Oscillator(2*Math.PI*frequency*dt);
             double n = t.Length, cs = 0, ss = 0, cc = 0, sn = 0, sc = 0, sy = 0, cy = 0, siny = 0;
             for (int i = 0; i < t.Length; i++)
             {
-                double angle = 2 * Math.PI * frequency * t[i], c = Math.Cos(angle), s = Math.Sin(angle), v = y[i];
+                double c,s,v=y[i];
+                Basis(ref oscillator,i,t,dt,frequency,angle0,out c,out s);
                 cs += c; ss += s; cc += c * c; sn += s * s; sc += s * c; sy += v; cy += c * v; siny += s * v;
             }
             double[,] matrix = { { n, cs, ss, sy }, { cs, cc, sc, cy }, { ss, sc, sn, siny } };
@@ -799,7 +827,13 @@ namespace Ni9239
             double dc = matrix[0, 3], a = matrix[1, 3], b = matrix[2, 3];
             // Explicit residual sum avoids catastrophic cancellation with large DC offsets and weak tones.
             double residual = 0;
-            for (int i = 0; i < t.Length; i++) { double angle = 2 * Math.PI * frequency * t[i]; double e = y[i] - dc - a * Math.Cos(angle) - b * Math.Sin(angle); residual += e * e; }
+            for (int i = 0; i < t.Length; i++)
+            {
+                double c,s;
+                Basis(ref oscillator,i,t,dt,frequency,angle0,out c,out s);
+                double e=y[i]-dc-a*c-b*s;
+                residual+=e*e;
+            }
             return new SineFit { Frequency = frequency, Dc = dc, Cos = a, Sin = b, Residual = residual };
         }
     }

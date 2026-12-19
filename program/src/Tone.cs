@@ -10,15 +10,39 @@ namespace Ni9239
     {
         const double Turn = 2*Math.PI;
 
+        // Advance uniformly spaced sinusoids in quadrature. Anchor every 256
+        // points to bound roundoff independently of the record length.
+        internal struct Oscillator
+        {
+            readonly double angle,dc,ds;
+            internal double C,S;
+            internal Oscillator(double step)
+            {
+                angle=step;dc=Math.Cos(step);ds=Math.Sin(step);C=S=0;
+            }
+            internal void Step(long i,double origin)
+            {
+                if((i&255)==0)
+                {
+                    double p=origin+angle*i;
+                    C=Math.Cos(p);S=Math.Sin(p);
+                }
+                else
+                {
+                    double next=C*dc-S*ds;
+                    S=S*dc+C*ds;C=next;
+                }
+            }
+        }
+
         // Sufficient statistics for [1, cos(phi), sin(phi)]. Merge before solving
         // so a non-integer number of periods does not bias either quadrature.
         sealed class ToneFit
         {
             internal long N;
             double c,s,cc,ss,cs,v,vc,vs;
-            internal void Add(double value,double phase)
+            internal void Add(double value,double x,double y)
             {
-                double x=Math.Cos(phase), y=Math.Sin(phase);
                 N++; c+=x; s+=y; cc+=x*x; ss+=y*y; cs+=x*y;
                 v+=value; vc+=value*x; vs+=value*y;
             }
@@ -60,10 +84,12 @@ namespace Ni9239
             {
                 token.ThrowIfCancellationRequested();
                 double a=0,b=0,u=0,v=0,q=0,r=0;
+                var osc=new Oscillator(Turn*step*offset);
+                double origin=Turn*((start+.5)*step-duration/2)*offset;
                 for(int i=start;i<start+length;i++)
                 {
-                    double t=(i+.5)*step-duration/2;
-                    double p=Turn*t*offset,c=Math.Cos(p),s=Math.Sin(p);
+                    osc.Step(i-start,origin);
+                    double c=osc.C,s=osc.S;
                     double real=x[i]-mean*dcCos[i],imag=y[i]+mean*dcSin[i];
                     a+=real*c+imag*s;b+=imag*c-real*s;
                     u+=dcCos[i]*c-dcSin[i]*s;v+=dcSin[i]*c+dcCos[i]*s;
@@ -98,6 +124,7 @@ namespace Ni9239
                 if(power)sums=new double[x.Length];
                 double baseline=0,searchMean=0,trainMean=0;
                 long n=0;
+                var mixer=new Oscillator(Turn*o.Frequency/rate);
                 foreach(var block in Selected(session,first,last,null,cancel))
                     for(int j=0;j<block.Count;j++,n++)
                     {
@@ -106,9 +133,9 @@ namespace Ni9239
                         if(power)sums[n/group]+=value-baseline;
                         searchMean+=value-baseline;
                         if(n<Split)trainMean+=value-baseline;
-                        double p=Turn*o.Frequency*n/rate;
-                        x[n/group]+=(value-baseline)*Math.Cos(p);
-                        y[n/group]-=(value-baseline)*Math.Sin(p);
+                        mixer.Step(n,0);
+                        x[n/group]+=(value-baseline)*mixer.C;
+                        y[n/group]-=(value-baseline)*mixer.S;
                     }
                 if(n!=last-first)throw new InvalidDataException("单频搜索记录不完整。");
                 samples=n;
@@ -188,12 +215,14 @@ namespace Ni9239
                     double hz=frequency+k/duration;
                     if(Math.Abs(k)<4 || hz<3/duration || hz>=fs/2-3/duration)continue;
                     double a=0,b=0;
+                    double angle=Turn*step*(Offset+k/duration);
+                    var osc=new Oscillator(angle);
                     for(int i=0;i<x.Length;i++)
                     {
                         double t=(i+.5)*step;
                         double w=.5-.5*Math.Cos(Turn*t/duration);
-                        double angle=Turn*t*(Offset+k/duration);
-                        double c=Math.Cos(angle),s=Math.Sin(angle);
+                        osc.Step(i,.5*angle);
+                        double c=osc.C,s=osc.S;
                         double u=x[i]-mean*dcCos[i],v=y[i]+mean*dcSin[i];
                         a+=w*(u*c+v*s);b+=w*(v*c-u*s);
                     }
@@ -210,10 +239,10 @@ namespace Ni9239
             readonly ToneFit train=new ToneFit(),holdout=new ToneFit();
             readonly ToneFit[] parts=Enumerable.Range(0,8).Select(i=>new ToneFit()).ToArray();
 
-            internal void Observe(long index,double t,double value,double phase)
+            internal void Observe(long index,double value,Oscillator trainOsc,Oscillator fitOsc)
             {
-                (index<Split?train:holdout).Add(value,Turn*t*TrainHz);
-                parts[(int)(index*parts.Length/samples)].Add(value,phase);
+                (index<Split?train:holdout).Add(value,trainOsc.C,trainOsc.S);
+                parts[(int)(index*parts.Length/samples)].Add(value,fitOsc.C,fitOsc.S);
             }
 
             internal void ValidatePeak(double frequency,double noise)
@@ -254,14 +283,14 @@ namespace Ni9239
             long width,count,start;
             internal ToneAccumulator(double fs,long length,long segment)
             {rate=fs;count=length;width=segment;}
-            internal void Push(long index,double value,double phase,double hz)
+            internal void Push(long index,double value,double x,double y,double hz)
             {
                 long end=Math.Min(count,start+width);
                 if(count-end<width/2)end=count;
-                if(Finite(phase))
+                if(Finite(x))
                 {
-                    if(index<start+(end-start)/2)left.Add(value,phase);
-                    else right.Add(value,phase);
+                    if(index<start+(end-start)/2)left.Add(value,x,y);
+                    else right.Add(value,x,y);
                     hzSum+=hz;
                 }
                 if(index+1!=end)return;
@@ -307,6 +336,8 @@ namespace Ni9239
             int window=external?(int)Math.Min(count,Math.Round(tracking*fs)):0;
             var ring=external?new SignalRing(window):null;
             long n=0,head=0;
+            var fitOsc=new Oscillator(Turn*f/fs);
+            var trainOsc=new Oscillator(Turn*search.TrainHz/fs);
             double origin=0;
             foreach(var block in Selected(s,first,last,null,cancel))
             {
@@ -319,10 +350,13 @@ namespace Ni9239
                         throw new InvalidOperationException("测量无效：输入削顶");
                     if(!external)
                     {
-                        double t=n/fs;
-                        double phase=Turn*t*f;
-                        if(search.Split>0)search.Observe(n,t,v-origin,phase);
-                        acc.Push(n,v-origin,phase,f);
+                        fitOsc.Step(n,0);
+                        if(search.Split>0)
+                        {
+                            trainOsc.Step(n,0);
+                            search.Observe(n,v-origin,trainOsc,fitOsc);
+                        }
+                        acc.Push(n,v-origin,fitOsc.C,fitOsc.S,f);
                         continue;
                     }
                     ring.Add(n,v-origin,block.Data[r],false,block.Clipped==null?
@@ -345,7 +379,7 @@ namespace Ni9239
                         if((j&8191)==0)cancel.ThrowIfCancellationRequested();
                         double phase=fit.Valid?fit.Phase+Turn*fit.Frequency*(j-.5*len)/fs+
                             o.ReferencePhaseDegrees*Math.PI/180:double.NaN;
-                        acc.Push(head+j,ring.Signal(head+j),phase,fit.Frequency);
+                        acc.Push(head+j,ring.Signal(head+j),Math.Cos(phase),Math.Sin(phase),fit.Frequency);
                     }
                     head=n+1;
                 }

@@ -114,17 +114,22 @@ namespace Ni9239
                     double margin=Math.Min(center+offset,rate*.5-center-offset)*seconds;
                     int radius=(int)Math.Min(14,.45*margin);
                     if(radius<4)continue;
+                    var window=new double[b.Length];
+                    for(int i=0;i<b.Length;i++)window[i]=.5-.5*Math.Cos(Turn*(i+.5)/b.Length);
                     for(int k=-radius;k<=radius;k++)
                     {
                         double delta=offset+k/seconds,hz=center+delta;
                         if(Math.Abs(k)<4 || hz*seconds<2 || (rate*.5-hz)*seconds<2 ||
                             Math.Abs(delta)*step>.45)continue;
                         double a=0,d=0;
+                        double angle=Turn*step*delta;
+                        var osc=new Oscillator(angle);
                         for(int i=0;i<b.Length;i++)
                         {
                             int j=b.Start+i;
-                            double w=.5-.5*Math.Cos(Turn*(i+.5)/b.Length);
-                            double p=Turn*(i+.5)*step*delta,c=Math.Cos(p),s=Math.Sin(p);
+                            double w=window[i];
+                            osc.Step(i,.5*angle);
+                            double c=osc.C,s=osc.S;
                             double u=x[j]-b.Mean*dcCos[j],v=y[j]+b.Mean*dcSin[j];
                             a+=w*(u*c+v*s);d+=w*(v*c-u*s);
                         }
@@ -136,13 +141,19 @@ namespace Ni9239
                 return (powers[(powers.Count-1)/2]+powers[powers.Count/2])/(2*Math.Log(2));
             }
 
+            static double Merit(double raw,double floor,int count)
+            {
+                double net=raw-floor;
+                return net-2*floor/Math.Sqrt(count)-3*Math.Sqrt(floor*(floor+2*Math.Max(0,net))/count);
+            }
+
             void LocatePower(MeasurementChannelOptions o,double fs)
             {
                 Split=0; // no coherent phase validation for this mode
                 long manual=(long)Math.Round(o.SegmentSeconds*fs);
                 long min=Math.Max((long)Math.Ceiling(4*fs/center),Math.Min((long)Math.Ceiling(12*fs/center),samples/8));
                 long chosen=manual>0?manual:Math.Min(samples,Math.Max(min,samples/8));
-                double best=double.NegativeInfinity;
+                double best=double.NegativeInfinity,longPower=0,selectedPower=0;
                 int tested=0;
                 // The training interval ends at the last complete segment before
                 // the midpoint. Selection never sees the second half.
@@ -157,14 +168,32 @@ namespace Ni9239
                     double floor=FloorPsd(train,offset)*rate/width;
                     if(!Finite(floor))break;
                     double raw=Joint(train,offset);
+                    if(count==8)longPower=raw-floor;
                     // Prefer recovered signal power with a penalty for the much
                     // higher variance of short segments near the noise floor.
-                    double merit=raw-floor-2*floor/Math.Sqrt(train.Count)-3*Math.Sqrt(floor*(floor+2*Math.Max(0,raw-floor))/train.Count);
+                    double merit=Merit(raw,floor,train.Count);
                     if(merit>best+.01*raw)
                     {
-                        best=merit;chosen=width;
+                        best=merit;chosen=width;selectedPower=raw-floor;
                     }
                     if(manual>0 || width==min)break;
+                }
+                // Extend the shortest scale only after substantial coherent loss.
+                // A small rise can be leakage from a nearby stable interferer.
+                if(manual==0 && chosen==samples/256 && chosen>min && selectedPower>0 && longPower<.65*selectedPower)
+                {
+                    var training=Bands(chosen,0,samples/2/chosen*chosen);
+                    double f=Peak(training,false);
+                    for(long width=chosen/2;width>=min && width>=stride*24;width/=2)
+                    {
+                        tested++;
+                        var pieces=Bands(width,0,samples/2/width*width);
+                        double floor=FloorPsd(pieces,f)*rate/width;
+                        if(!Finite(floor))break;
+                        double raw=Joint(pieces,f);
+                        double merit=Merit(raw,floor,pieces.Count);
+                        if(merit>best+.01*raw){best=merit;chosen=width;}
+                    }
                 }
                 PowerWidth=chosen;
                 Trials=Math.Max(1,tested)*(1+2*limit*chosen/rate);

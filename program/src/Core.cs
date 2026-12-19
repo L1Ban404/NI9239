@@ -488,8 +488,11 @@ namespace Ni9239
                 if (file == null || current.Bytes + scanBytes > session.SegmentBytes) Open(block.StartIndex + offset);
                 int take = (int)Math.Min(Math.Min(block.Count - offset, 2048), (session.SegmentBytes - current.Bytes) / scanBytes);
                 if (take < 1) throw new IOException("分段大小不能容纳完整扫描。");
-                for (int scan = 0; scan < take; scan++) for (int c = 0; c < channels.Length; c++)
-                    Buffer.BlockCopy(block.Data, ((offset + scan) * stride + channels[c]) * 8, binaryBuffer, scan * scanBytes + c * 8, 8);
+                if(channels.Length==stride)
+                    Buffer.BlockCopy(block.Data,offset*scanBytes,binaryBuffer,0,take*scanBytes);
+                else
+                    for (int scan = 0; scan < take; scan++) for (int c = 0; c < channels.Length; c++)
+                        Buffer.BlockCopy(block.Data, ((offset + scan) * stride + channels[c]) * 8, binaryBuffer, scan * scanBytes + c * 8, 8);
                 file.Write(binaryBuffer, 0, take * scanBytes);
                 current.SampleCount += take; current.Bytes += take * scanBytes; session.SampleCount += take;
                 Interlocked.Add(ref totalBytes, take * scanBytes); offset += take;
@@ -875,7 +878,13 @@ namespace Ni9239
                     byte[] bytes = reader.ReadBytes(take * scanBytes);
                     if (bytes.Length != take * scanBytes) throw new EndOfStreamException("二进制记录读取失败。");
                     double[] data = new double[take * stride];
-                    for (int scan = 0; scan < take; scan++) for (int c = 0; c < active.Length; c++)
+                    if(active.Length==stride)
+                    {
+                        Buffer.BlockCopy(bytes,0,data,0,bytes.Length);
+                        for(int i=0;i<data.Length;i++)
+                            if(!Finite(data[i]))throw new InvalidDataException("二进制记录含非有限电压。");
+                    }
+                    else for (int scan = 0; scan < take; scan++) for (int c = 0; c < active.Length; c++)
                     {
                         double voltage = BitConverter.ToDouble(bytes, scan * scanBytes + c * 8);
                         if (!Finite(voltage)) throw new InvalidDataException("二进制记录含非有限电压。");
