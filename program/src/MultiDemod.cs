@@ -108,7 +108,8 @@ namespace Ni9239
                     Validate(single, session.Rate, channelCount); ValidateInputChannels(session, single);
                     long selectedFirst = checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(single.StartSeconds * session.Rate));
                     long selectedLast = single.EndSeconds > 0 ? checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(single.EndSeconds * session.Rate)) : checked(session.FirstSampleIndex + session.SampleCount);
-                    selectedLast = Math.Min(selectedLast, checked(session.FirstSampleIndex + session.SampleCount));
+                    selectedFirst = Math.Max(selectedFirst, first);
+                    selectedLast = Math.Min(selectedLast, last);
                     if (selectedLast <= selectedFirst) throw new ArgumentException("所选时段内没有该通道样本。");
                     if (single.MaxAnalysisSeconds > 0 && (selectedLast - selectedFirst) / session.Rate > single.MaxAnalysisSeconds)
                         throw new ArgumentException("所选时段超过 MaxAnalysisSeconds。");

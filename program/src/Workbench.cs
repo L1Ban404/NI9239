@@ -19,34 +19,6 @@ namespace Ni9239
         readonly Label empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.SlateGray,BackColor=Color.White,Text="仅采集数据\r\n\r\n在左侧选择通道，开启时域、频谱、统计或单频测量。"};
         readonly List<Control> panes=new List<Control>();
         int expanded=-1, mask=-1;
-        Button rangeDetails;
-        bool showRangeDetails;
-
-        Button AddDetails(FlowLayoutPanel bar,Action toggle)
-        {
-            var button=Button("",toggle);
-            button.AutoSize=false;
-            button.Size=new Size(265,34);
-            button.TextAlign=ContentAlignment.MiddleLeft;
-            button.Margin=new Padding(0,5,0,6);
-            bar.SetFlowBreak(bar.Controls[bar.Controls.Count-1],true);
-            bar.Controls.Add(button);
-            bar.SetFlowBreak(button,true);
-            return button;
-        }
-
-        static string IntervalText(decimal start,decimal end)
-        {
-            if(start==0 && end==0)return "完整记录";
-            return start.ToString("0.####",Inv)+" s – "+(end==0?"末尾":end.ToString("0.####",Inv)+" s");
-        }
-
-        void UpdateRangeFields()
-        {
-            from.Parent.Visible=to.Parent.Visible=showRangeDetails;
-            rangeDetails.Text=(showRangeDetails?"−  ":"＋  ")+"分析区间 · "+IntervalText(from.Value,to.Value);
-        }
-
         void AddSection(string title, FlowLayoutPanel content,bool open)
         {
             content.Dock=DockStyle.None; content.Padding=new Padding(6,3,4,3);content.Margin=new Padding(3,0,3,1);
@@ -344,7 +316,6 @@ namespace Ni9239
             resolution.Enabled=edit&&welch;
             overlap.Enabled=edit&&(welch||points);
             fftSize.Enabled=edit&&points;
-            UpdateRangeFields();
             foreach(DataGridViewRow row in statistics.Rows)
             {
                 int channelIndex=row.Index;

@@ -10,7 +10,7 @@ class Regression
     static void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);}
     static void Main(string[] args){try{Run(args);}catch(Exception e){Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1;}}
     static Dictionary<string,object> Tone(string mode,double f,double offset,double span,double angle,
-        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false,double width=.02,bool ppm=false,bool transient=false,bool colored=false,double segment=2,bool stable=false)
+        int seconds,int rate,double noise=0,double amplitude=.01,int seed=42,bool dropout=false,bool neighbor=false,bool randomPhase=false,bool lost=false,double width=.02,bool ppm=false,bool transient=false,bool colored=false,double segment=2,bool stable=false,double start=0,double end=0,double channelStart=0,double channelEnd=0)
     {
         string dir=Path.Combine(Path.GetTempPath(),"ni-tone-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -40,9 +40,9 @@ class Regression
                     writer.Write(new SampleBlock{Data=data,Stride=4,Count=size,Rate=rate,StartIndex=n});
                 }
             }
-            var options=new MeasurementChannelOptions{Enabled=true,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
+            var options=new MeasurementChannelOptions{Enabled=true,StartSeconds=channelStart,EndSeconds=channelEnd,Frequency=f,Method=mode,ReferenceMode=mode=="external"?"external":"internal",
                 SearchHz=width,SearchPpm=width,SearchUnit=ppm?"ppm":"Hz",SegmentSeconds=mode=="power"?segment:0,Diagnose=true};
-            var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",MeasurementChannels=new[]{options}},
+            var result=AnalysisEngine.Run(s,new AnalysisOptions{Kind="lockin",StartSeconds=start,EndSeconds=end,MeasurementChannels=new[]{options}},
                 Path.Combine(dir,"out"),CancellationToken.None);
             var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)result.Summary)["channels"])[0];
             if(row.ContainsKey("error"))throw new Exception(row["error"].ToString());
@@ -70,6 +70,10 @@ class Regression
             var r=Tone("external",10,.003,.006,angle,30,1024);
             Check(Math.Abs((double)r["peak"]-.01)<1e-7 && Math.Abs(Math.Cos((double)r["phaseDegrees"]*Math.PI/180-angle)-1)<1e-6,"reference "+angle);
         }
+        var window=Tone("fixed",10,0,0,0,12,512,start:2,end:7,channelStart:3,channelEnd:9);
+        Check(Convert.ToInt64(window["sampleCount"])==4*512,"tone uses common and channel interval intersection");
+        var tail=Tone("fixed",10,0,0,0,12,512,start:8);
+        Check(Convert.ToInt64(tail["sampleCount"])==4*512,"zero end selects remaining samples");
         var lost=Tone("external",10,0,0,0,30,1024,lost:true);
         Check(lost["rms"]==null && (double)lost["effectiveSeconds"]==0,"reference lost");
         var multi=Tone("search",50,0,0,0,300,512,neighbor:true);

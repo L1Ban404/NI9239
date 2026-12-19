@@ -95,9 +95,9 @@ namespace Ni9239
             bool multiple = (kind == "lockin") && options.MeasurementChannels != null;
             if (!multiple && (kind == "filter" || kind == "fft" || kind == "lockin"))
                 ValidateInputChannels(session, options);
-            long first = multiple ? session.FirstSampleIndex : checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(options.StartSeconds * session.Rate));
+            long first = checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(options.StartSeconds * session.Rate));
             long sessionEnd = checked(session.FirstSampleIndex + session.SampleCount);
-            long last = !multiple && options.EndSeconds > 0 ? checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(options.EndSeconds * session.Rate)) : sessionEnd;
+            long last = options.EndSeconds > 0 ? checked(session.FirstSampleIndex + (long)SessionIO.ScanCeiling(options.EndSeconds * session.Rate)) : sessionEnd;
             last = Math.Min(last, sessionEnd);
             if (last <= first) throw new ArgumentException("选择时段内没有样本。");
             if (!multiple && options.MaxAnalysisSeconds > 0 && (last - first) / session.Rate > options.MaxAnalysisSeconds)
@@ -159,8 +159,8 @@ namespace Ni9239
             if (o.Channel < 0 || o.Channel >= channelCount || o.ReferenceChannel < 0 || o.ReferenceChannel >= channelCount)
                 throw new ArgumentException("通道编号必须在当前会话的有效通道范围内。");
             bool multiple = (o.Kind == "lockin") && o.MeasurementChannels != null;
-            if (!multiple && (!Finite(o.StartSeconds) || !Finite(o.EndSeconds) || o.StartSeconds < 0 || o.EndSeconds < 0 ||
-                (o.EndSeconds > 0 && o.EndSeconds <= o.StartSeconds))) throw new ArgumentException("分析时段无效。");
+            if (!Finite(o.StartSeconds) || !Finite(o.EndSeconds) || o.StartSeconds < 0 || o.EndSeconds < 0 ||
+                (o.EndSeconds > 0 && o.EndSeconds <= o.StartSeconds)) throw new ArgumentException("分析时段无效。");
             if (o.MaxPlotPoints < 100 || o.MaxPlotPoints > 100000) throw new ArgumentException("MaxPlotPoints 必须为 100..100000。");
             if (!Finite(o.ReferencePhaseDegrees) || !Finite(o.MaxAnalysisSeconds) || o.MaxAnalysisSeconds < 0)
                 throw new ArgumentException("相位偏移/最长分析时间无效。");

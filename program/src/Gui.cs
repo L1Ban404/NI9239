@@ -68,7 +68,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.5.2";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.5.3";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(12,4,12,3);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
@@ -123,7 +123,13 @@ internal sealed class EditorCommitFilter : IMessageFilter
             FlowLayoutPanel bar=Bar();bar.Padding=new Padding(12,1,12,4);
             mode.Items.AddRange(new object[]{"单次采样","持续采样 · 窗口循环"});mode.SelectedIndex=0;seconds.Maximum=31536000;coupling.Items.AddRange(new object[]{"直流 DC","交流 AC · 去直流"});coupling.SelectedIndex=0;format.Items.AddRange(new object[]{"csv","bin"});format.SelectedIndex=0;
             Field(bar,"采样模式",mode,samplingControls);Field(bar,"采样率 / S/s",rate,samplingControls);Field(bar,"时长 / s",seconds,samplingControls);Field(bar,"保存格式",format,samplingControls);
-            FlowLayoutPanel enabledChannels=new FlowLayoutPanel{Width=220,Height=27,WrapContents=false};for(int c=0;c<4;c++){int physical=c;CheckBox check=new CheckBox{Text="ai"+c,Checked=true,AutoSize=true,ForeColor=ChannelColor(c),Margin=new Padding(0,2,10,0)};acquisitionChecks[c]=check;enabledChannels.Controls.Add(check);check.CheckedChanged+=delegate{CaptureChannelsChanged(physical);};}Field(bar,"采集通道",enabledChannels,samplingControls);
+            FlowLayoutPanel enabledChannels=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Margin=Padding.Empty};for(int c=0;c<4;c++){int physical=c;CheckBox check=new CheckBox{Text="ai"+c,Checked=true,AutoSize=true,ForeColor=ChannelColor(c),Margin=new Padding(0,2,10,0)};acquisitionChecks[c]=check;enabledChannels.Controls.Add(check);check.CheckedChanged+=delegate{CaptureChannelsChanged(physical);};}
+            var captureField=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                FlowDirection=FlowDirection.TopDown,WrapContents=false,Margin=new Padding(0,0,6,2)};
+            captureField.Controls.Add(new Label{Text="采集通道",AutoSize=true,Margin=Padding.Empty,ForeColor=Color.FromArgb(100,116,139)});
+            captureField.Controls.Add(enabledChannels);
+            bar.Controls.Add(captureField);
+            samplingControls.Add(enabledChannels);
             FlowLayoutPanel functionBar=Bar();FlowLayoutPanel functions=new FlowLayoutPanel{Width=330,WrapContents=false,Height=32};addFunction=Button("插入函数",delegate{EditFunction(-1);});editFunction=Button("编辑",delegate{EditFunction(virtualSelector.SelectedIndex);});foreach(Button b in new[]{addFunction,editFunction}){b.MinimumSize=new Size(0,27);b.Margin=new Padding(0,0,5,0);b.Padding=new Padding(4,0,4,0);}virtualSelector.Margin=new Padding(0,2,5,0);virtualActive.Margin=new Padding(0,4,5,0);functions.Controls.Add(addFunction);functions.Controls.Add(virtualSelector);functions.Controls.Add(virtualActive);functions.Controls.Add(editFunction);functions.Width=286;Field(functionBar,"函数通道",functions,null);AddSection("函数通道",functionBar,false);virtualSelector.SelectedIndexChanged+=delegate{if(suppress)return;RefreshFunctionFields();};virtualActive.CheckedChanged+=delegate{if(!suppress)ToggleFunction();};RefreshFunctionFields();
             start=Button("开始采样",StartCapture);stop=Button("停止当前任务",Stop);bar.Controls.Add(start);bar.Controls.Add(stop);Hint(bar,captureStatus);
             mode.SelectedIndexChanged+=delegate{if(suppress)return;int requested=mode.SelectedIndex==1?2:0;ClearCurrent(true);if(activeMode==0)shortSeconds=seconds.Value;else continuousSeconds=seconds.Value;activeMode=requested;seconds.Minimum=.001m;seconds.Maximum=31536000;seconds.Value=requested==2?continuousSeconds:shortSeconds;actualRate=0;PublishPlan();UpdateUi();};
@@ -143,10 +149,14 @@ internal sealed class EditorCommitFilter : IMessageFilter
             spectrum.Controls.Add(new Label{Text="频域分析",AutoSize=false,Width=105,Height=48,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(37,99,235),Font=new Font(Font,FontStyle.Bold),Margin=new Padding(0,0,9,0)});
             Field(spectrum,"FFT 点数",fftSize,dataControls);Field(spectrum,"频率分辨率 / Hz",resolution,dataControls);Field(spectrum,"目标频段下限 / Hz",frequencyMin,dataControls);Field(spectrum,"目标频段上限 / Hz",frequencyMax,dataControls);bar.Controls.Add(preprocess);bar.Controls.Add(spectrum);
             AddSwitches(preprocess,spectrum);
-            rangeDetails=AddDetails(spectrum,delegate{showRangeDetails=!showRangeDetails;UpdateRangeFields();});
-            tips.SetToolTip(rangeDetails,"用于时域、频谱和统计。单频测量单独选择区间。");
-            Field(spectrum,"起点 / s",from,dataControls);
-            Field(spectrum,"终点 s（0末尾）",to,dataControls);
+            var rangeRow=Bar();
+            rangeRow.Dock=DockStyle.None;rangeRow.Margin=rangeRow.Padding=Padding.Empty;
+            rangeRow.WrapContents=false;
+            preprocess.Controls.Add(rangeRow);
+            Field(rangeRow,"分析起点 / s",from,dataControls);
+            Field(rangeRow,"分析终点 s（0末尾）",to,dataControls);
+            foreach(var box in new[]{from,to})
+                tips.SetToolTip(box,"所有通道共用，修改后自动重算。单频测量取与通道区间重叠的部分。");
             coupling.SelectedIndexChanged+=delegate{if(!suppress)SaveEditor();};
             foreach(TextBox text in new[]{channelAlias,channelUnit})text.Leave+=delegate { if(suppress)return;SaveEditor();RefreshChannelSelectors();PublishPlan();if(displayedData!=null)RenderData(displayedData,true); };
             tips.SetToolTip(channelUnit,"只设置显示和导出单位，不换算数值；1 或空白表示无量纲。需要换算比例可使用函数通道。");
@@ -157,9 +167,9 @@ internal sealed class EditorCommitFilter : IMessageFilter
             visible.CheckedChanged+=delegate{if(suppress)return;SaveEditor();if(displayedData!=null)RenderData(displayedData,true);};
             fftSize.Leave+=delegate{if(!suppress)CommitFftSize();};resolution.Leave+=delegate{if(!suppress)CommitResolution();};
             resolution.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Enter){CommitResolution();timePlot.Focus();e.SuppressKeyPress=true;}};
-            foreach(NumericUpDown number in new[]{from,to})number.ValueChanged+=delegate{if(!suppress){UpdateRangeFields();ParametersChanged();}};
+            foreach(NumericUpDown number in new[]{from,to})number.ValueChanged+=delegate{if(!suppress){dataConfiguration=ComputationalDataConfiguration();dirty|=lastSession!=null;RequestAutomaticAnalysis();}};
             statisticsPanel=new Panel{Dock=DockStyle.Bottom,Height=164,BackColor=Color.White,Padding=new Padding(0,5,0,0)};
-            AddSection("通道与输入",preprocess,true);AddSection("频谱与时间区间",spectrum,true);
+            AddSection("通道与输入",preprocess,true);AddSection("频谱",spectrum,true);
 
 }
 
@@ -343,7 +353,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         AnalysisOptions MeasurementOptions(string kind)
         {
             AnalysisOptions o=pageOptions.ContainsKey(kind)?Clone(pageOptions[kind]):new AnalysisOptions();o.Kind=kind;o.Coupling=CouplingMode();
-            o.VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray());o.MeasurementChannels=Clone(lockSettings);o.ChannelSettings=Clone(channelSettings);o.StartSeconds=o.EndSeconds=0;
+            o.VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray());o.MeasurementChannels=Clone(lockSettings);o.ChannelSettings=Clone(channelSettings);o.StartSeconds=(double)from.Value;o.EndSeconds=(double)to.Value;
             return o;
         }
         void PublishPlan(){if(suppress)return;var plan=new List<AnalysisOptions>{DataOptions(),MeasurementOptions("lockin")};lock(sync)planSnapshot=plan;}
@@ -492,7 +502,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void Post(Action action){if(!IsDisposed&&IsHandleCreated)BeginInvoke(action);}
         void ResetCurrentWindow(){if(busy){if(!continuous&&!analyzing)return;pendingReset=0;Stop();reset.Enabled=false;captureStatus.Text="正在停止并清理缓存，随后重置当前窗口……";return;}ResetPage(0);}
-        void ResetPage(int page){showRangeDetails=false;ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;if(lastSession==null||!lastSession.ProcessingApplied)foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}RestoreAppliedProcessing();SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
+        void ResetPage(int page){ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;if(lastSession==null||!lastSession.ProcessingApplied)foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}RestoreAppliedProcessing();SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
 
         void OpenSession()
         {
