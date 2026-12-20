@@ -397,12 +397,6 @@ class Regression
                 catch(ArgumentException){}
             }
             Check(true,"reject wrong frequency, DC, clipping and square wave");
-            var store=Path.Combine(dir,"global.json");
-            CalibrationStore.Save(store,cal.With(3,r));
-            var restored=CalibrationStore.Load(store);
-            Check(restored.ClockChannel==3 && restored.Inputs[0].Gain==cal.Inputs[0].Gain,"global settings survive reload");
-            CalibrationStore.Save(store,null);
-            Check(CalibrationStore.Load(store)==null,"global reset survives reload");
             var plan=CalibrationRun.Plan("fixture",0,100,1);
             Check(plan.EnabledChannels.SequenceEqual(new[]{true,false,false,false}) &&
                 CalibrationRun.Plan("fixture",3,.1,1).Seconds==80,"dedicated acquisition mask and low frequency duration");
@@ -435,6 +429,10 @@ class Regression
             var options=new AnalysisOptions{Kind="data",Calibration=cal,
                 VirtualChannels=new[]{new VirtualChannelDefinition{Name="f1",Enabled=true,Expression="ai0 + ai1"}},
                 ChannelSettings=new[]{new ChannelProcessingOptions{Channel=0,StatsEnabled=true}}};
+            string template=Path.Combine(dir,"template");
+            ExperimentSave.Save(null,"csv",template,new Dictionary<string,AnalysisOptions>{{"data",options},{"lockin",options}},null,null,null,token,null);
+            Check(!File.ReadAllText(Path.Combine(template,"config.json")).Contains("KnownPeakV") && options.Calibration==cal,
+                "standalone settings omit calibration without clearing active coefficients");
             var processed=SignalProcessing.Prepare(raw,options,Path.Combine(dir,"prepared"),token);
             var block=SessionIO.Read(processed,token).First();
             Check(Math.Abs(processed.Rate-5000/1.0002)<.00001 && Math.Abs(block.Data[0]-x[0]/.98)<1e-8 &&
@@ -449,6 +447,9 @@ class Regression
             {
                 string folder=Path.Combine(dir,format);
                 ExperimentSave.Save(raw,format,folder,new Dictionary<string,AnalysisOptions>{{"data",options}},null,null,null,token,null);
+                Check(File.Exists(Path.Combine(folder,"waveform."+format)) &&
+                    File.ReadAllText(Path.Combine(folder,"config.json")).Contains("KnownPeakV") &&
+                    !File.Exists(Path.Combine(folder,"calibration.json")),"calibration stored alongside waveform "+format);
                 var record=ExperimentSave.Open(folder,token);
                 var saved=record.Raw;
                 Check(!saved.ProcessingApplied && saved.Rate==raw.Rate && saved.ChannelNames.Length==4 &&

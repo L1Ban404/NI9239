@@ -182,8 +182,8 @@ namespace Ni9239
             if(saveAfterAnalysis)return "已安排保存，分析完成后将选择保存位置。";
             if(analyzing || analysisPending)return "点击后，程序会等分析完成再保存。";
             if(automaticError.Length>0)return "请修正处理参数后再保存。"+automaticError;
-            if(lastSession==null)return "尚无采样记录，仅保存当前配置。";
-            return "保存原始电压（"+format.Text+"）、分析结果和配置。";
+            if(lastSession==null)return "尚无采样记录，仅保存分析设置，不包含校准参数。";
+            return "保存原始电压（"+format.Text+"）、校准参数、分析设置和结果。";
         }
 
         void ConfigureHelp(Button open)

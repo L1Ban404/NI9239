@@ -72,6 +72,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         CancellationTokenSource cancel;CaptureProgress snapshot;ContinuousFrame pendingFrame;
         Button start,stop,save;
         Button calibrate;
+        // New measurements share only the calibration applied in this run.
         CalibrationProfile calibration;
         bool busy,capturing,continuous,closing,suppress,dirty,analyzing,analysisPending,saveAfterAnalysis;
         int activeMode=0,editorChannel,lockEditor,pendingReset=-1;long generation,completed,displayedCycle,configurationRevision;DateTime analysisDue;
@@ -80,9 +81,8 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  3.0.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  3.0.1";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            try{calibration=CalibrationStore.Load();}catch(Exception e){Shown+=delegate{CaptureMessage="读取校准失败，已使用默认值。"+e.Message;};}
             var sampleBar=BuildSampling();
             BuildData();BuildLock();BuildWorkbench();
             Controls.Add(workbench);Controls.Add(sampleBar);
@@ -225,7 +225,10 @@ internal sealed class EditorCommitFilter : IMessageFilter
             var open=CompactButton("打开",OpenSession);idleButtons.Add(open);
             calibrate=CompactButton("校准",OpenCalibration);
             idleButtons.Add(calibrate);
-            help.Bind(calibrate,()=>busy?"当前任务结束后可校准。":"独立采集标准正弦信号。应用后重算当前记录，后续采样使用全局校准。");
+            help.Bind(calibrate,()=>busy?"当前任务结束后可校准。":
+                currentShort!=null && appliedCalibration!=calibration?
+                    "当前记录"+(appliedCalibration==null?"未校准":"使用保存时的校准")+"，新采样"+(calibration==null?"未校准。":"使用本次运行的校准。"):
+                    "校准会重算当前记录并用于后续采样。重启后新采样默认未校准。");
             ConfigureHelp(open);
             help.Controls.AddRange(new Control[]{open,save,format,calibrate});
             help.Layout+=delegate{

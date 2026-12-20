@@ -11,7 +11,7 @@ namespace Ni9239
     public sealed partial class MainWindow
     {
         bool calibrating;
-        // A null record snapshot means uncalibrated even when a global profile exists.
+        // A null record snapshot means uncalibrated even when this run has a calibration.
         CalibrationProfile appliedCalibration;
         CalibrationProfile ActiveCalibration(){return currentShort==null?calibration:appliedCalibration;}
 
@@ -24,7 +24,6 @@ namespace Ni9239
                 using(var dialog=new CalibrationEditor(calibration))
                 {
                     if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                    CalibrationStore.Save(dialog.Result);
                     ApplyCalibration(dialog.Result);
                 }
             }
@@ -39,7 +38,7 @@ namespace Ni9239
             ClearResults();
             dataConfiguration=ComputationalDataConfiguration();
             RequestAutomaticAnalysis();
-            CaptureMessage=value==null?"已恢复默认校准。":"全局校准已应用。";
+            CaptureMessage=value==null?"已恢复默认校准。":"校准已应用，保存记录时会一并保存参数。";
         }
     }
 
@@ -49,7 +48,7 @@ namespace Ni9239
         internal LossChart()
         {
             DoubleBuffered=true; Dock=DockStyle.Fill; BackColor=Color.FromArgb(247,250,254);
-            AccessibleName="各批拟合损失";Margin=new Padding(3,6,3,6);
+            AccessibleName="每次采集的拟合损失";Margin=new Padding(3,6,3,6);
         }
         internal void Clear(){batches.Clear();Invalidate();}
         internal void Append(double[] series){batches.Add(series);Invalidate();}
@@ -59,7 +58,7 @@ namespace Ni9239
             int h=Font.Height, left=h*3, right=Width-h, top=2*h, bottom=Height-h*2;
             if(right<=left || bottom<=top)return;
             Color ink=Color.FromArgb(56,78,108);
-            TextRenderer.DrawText(g,"拟合损失   ·   每段为一批的迭代过程",Font,new Point(h/2,h/3),ink);
+            TextRenderer.DrawText(g,"拟合损失   ·   每条曲线对应一次采集，圆点表示最终误差",Font,new Point(h/2,h/3),ink);
             if(batches.Count==0)
             {
                 TextRenderer.DrawText(g,"等待采集标准正弦信号",Font,ClientRectangle,Color.SlateGray,
@@ -152,15 +151,15 @@ namespace Ni9239
             bar.Controls.AddRange(new Control[]{close,apply,fit,reset,clear});
             fit.BackColor=Color.FromArgb(37,99,235);fit.ForeColor=Color.White;
             CancelButton=close;
-            help.SetStatus("跨设备生效   ·   增益按通道修正，所有通道共用时基   ·   不写入采集卡");
+            help.SetStatus("仅本次运行生效   ·   校准参数随测量记录保存   ·   不写入采集卡");
             help.Bind(device,"校准使用独立采集任务，不改变主窗口的设备和采样设置。");
             help.Bind(refresh,"连接后重新查找 NI 9239。");
             help.Bind(input,"只采集接入标准信号的物理通道。");
             help.Bind(hz,"填写已知的正弦频率，低频信号会自动延长采样时间。");
             help.Bind(peak,"输入正弦交流分量的峰值，即峰峰值的一半。");
-            help.Bind(chart,"纵轴为残差能量占去均值信号能量的比例。每批重新拟合，圆点标出最终损失。");
+            help.Bind(chart,"从左到右反复调整同一段波形的拟合参数。曲线越低，拟合的正弦波越接近实测波形。");
             help.Bind(fit,()=>stop==null?"自动采样、拟合并用新数据独立验证。":"停止采集并丢弃本次校准结果。");
-            help.Bind(apply,"保存全局校准并重算已打开的数据。磁盘上的测量文件保持原样。");
+            help.Bind(apply,"重算已打开的数据并用于本次运行的后续采样。按 Ctrl+S 保存记录时一并保存校准参数。");
             help.Bind(reset,"恢复当前通道的增益，若它提供时基则改用其他已校准通道或默认时基。");
             help.Bind(clear,"恢复全部通道增益和时基，并重新处理已打开的数据。");
             help.Bind(close,"放弃本次校准，保留原有系数。");
@@ -214,7 +213,7 @@ namespace Ni9239
         void InvalidatePreview()
         {
             measured=null;chart.Clear();UpdateButtons();
-            result.Text=String.Format("当前全局校准    ai{0} 增益 ×{1:G10}    共用时基 ×{2:G12}",Channel,
+            result.Text=profile.ClockChannel<0?"本次运行尚未校准。":String.Format("本次运行    ai{0} 增益 ×{1:G10}    共用时基 ×{2:G12}",Channel,
                 profile.Inputs[Channel]!=null?profile.Inputs[Channel].Gain:1,profile.RateFactor);
             if(device.SelectedIndex<0)result.Text+="\r\n连接 NI 9239 后点击“刷新”。";
         }

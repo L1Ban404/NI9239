@@ -116,7 +116,7 @@ public static class MeasureFixture
     foreach($scale in 1,1.25,1.5){
         $window=$assembly.CreateInstance('Ni9239.MainWindow')
         try{
-            $window.GetType().GetField('calibration',36).SetValue($window,$null)
+            if((ReadField calibration) -or (ReadField appliedCalibration)){throw 'New window inherited a calibration'}
             $window.StartPosition='Manual'
             $window.Location=[Drawing.Point]::new(-9000,-9000)
             $window.ShowInTaskbar=$false
@@ -310,6 +310,14 @@ public static class MeasureFixture
                 WaitAnalysis
                 if((ReadField calibration) -or !(ReadField appliedCalibration) -or (ReadField dirty) -or
                    [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Record snapshot restore'}
+                $window.GetType().GetMethod('ClearCurrent',36).Invoke($window,@($true))
+                $window.GetType().GetMethod('ApplySession',36).Invoke($window,@($s,$true))
+                WaitAnalysis
+                if((ReadField appliedCalibration) -or [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1) -gt .0001){
+                    throw 'Record calibration leaked into new samples'
+                }
+                $restore.Invoke($window,@($open.Invoke($null,@([string]$folder,$token))))
+                WaitAnalysis
                 $update.Invoke($window,@($profile))
                 WaitAnalysis
                 if([Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Stacked gain'}
@@ -323,7 +331,7 @@ public static class MeasureFixture
                 $update.Invoke($window,@($profile))
                 WaitAnalysis
                 if([Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Uncalibrated record did not refresh'}
-                'PASS restore both calibrated and uncalibrated records, preserve globals and reapply once'
+                'PASS restore both calibrated and uncalibrated records, isolate new samples and reapply once'
             }
             "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
         }finally{$window.Close();$window.Dispose()}

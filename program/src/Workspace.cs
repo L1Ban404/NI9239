@@ -263,7 +263,14 @@ namespace Ni9239
             var configs = new Dictionary<string,AnalysisOptions>(configurations ?? new Dictionary<string,AnalysisOptions>());
             if(!configs.ContainsKey("data")) configs["data"]=new AnalysisOptions{Kind="data"};
             if(!configs.ContainsKey("lockin")) configs["lockin"]=new AnalysisOptions{Kind="lockin",MeasurementChannels=new MeasurementChannelOptions[0]};
-            if(configs["data"].Calibration!=null)configs["data"].Calibration.Validate();
+            // A settings-only export is a reusable analysis template, not a measurement.
+            if(session==null)
+            {
+                var json=Json();
+                configs=json.Deserialize<Dictionary<string,AnalysisOptions>>(json.Serialize(configs));
+                foreach(var settings in configs.Values)if(settings!=null)settings.Calibration=null;
+            }
+            else if(configs["data"].Calibration!=null)configs["data"].Calibration.Validate();
             cancel.ThrowIfCancellationRequested();
 
             Directory.CreateDirectory(destination);

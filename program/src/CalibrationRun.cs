@@ -3,37 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 namespace Ni9239
 {
-    internal static class CalibrationStore
-    {
-        static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NI9239","calibration.json");
-        internal static CalibrationProfile Load(){return Load(FileName);}
-        internal static CalibrationProfile Load(string path)
-        {
-            if(!File.Exists(path))return null;
-            var value=new JavaScriptSerializer().Deserialize<CalibrationProfile>(File.ReadAllText(path));
-            if(value!=null)value.Validate();
-            return value;
-        }
-        internal static void Save(CalibrationProfile value){Save(FileName,value);}
-        internal static void Save(string path,CalibrationProfile value)
-        {
-            if(value!=null)value.Validate();
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-            try
-            {
-                File.WriteAllText(temp,new JavaScriptSerializer().Serialize(value));
-                if(File.Exists(path))File.Replace(temp,path,null);
-                else File.Move(temp,path);
-            }
-            finally{if(File.Exists(temp))File.Delete(temp);}
-        }
-    }
-
     // The verification window is never used to estimate the correction it tests.
     internal sealed class CalibrationRun
     {
@@ -85,7 +57,7 @@ namespace Ni9239
                 throw new ArgumentException("频率应大于 0 且低于 22500 Hz，峰值应大于 0 且不超过 10 V。");
             double seconds=Math.Max(.5,8/hz);
             double rate=50000.0/Math.Min(31,Math.Max(1,Math.Ceiling(seconds*50000/490000)));
-            if(seconds*rate>500000)throw new ArgumentException("频率过低，8 个周期超过单批 50 万点的上限。");
+            if(seconds*rate>500000)throw new ArgumentException("频率过低，8 个周期超过单次采集 50 万点的上限。");
             var mask=new bool[4];mask[channel]=true;
             return new CaptureOptions{Device=device,Rate=rate,Seconds=seconds,Format="bin",EnabledChannels=mask};
         }
@@ -110,7 +82,7 @@ namespace Ni9239
                     {
                         token.ThrowIfCancellationRequested();
                         string stage=Verifying?"独立验证":"采集中";
-                        update(batch,String.Format("{0}  ·  第 {1} 批  ·  每批 {2:G4} s",stage,batch,plan.Seconds),null);
+                        update(batch,String.Format("{0}  ·  第 {1} 次采集  ·  {2:G4} s",stage,batch,plan.Seconds),null);
                         plan.OutputDirectory=workspace.CreateOutputRoot("sine");
                         var raw=acquire(plan,token);
                         token.ThrowIfCancellationRequested();
@@ -141,7 +113,7 @@ namespace Ni9239
                     throw new TimeoutException("校准超时，请检查采集卡及标准源。");
                 }
             }
-            throw new InvalidOperationException("12 批采样后仍未收敛。请检查标准源稳定性和输入噪声。");
+            throw new InvalidOperationException("采集 12 次后仍未收敛。请检查标准源稳定性和输入噪声。");
         }
     }
 }
