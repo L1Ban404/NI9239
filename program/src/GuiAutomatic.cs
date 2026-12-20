@@ -21,8 +21,11 @@ namespace Ni9239
             toggle.Location=new Point(parent.Width-toggle.PreferredSize.Width,0);
             parent.Controls[0].Width=toggle.Left;
             parent.Controls.Add(toggle);
-            var value=new Label{Bounds=editor.Bounds,TextAlign=ContentAlignment.MiddleLeft,Text="等待计算",
+            var value=new StatusLabel{Bounds=editor.Bounds,TextAlign=ContentAlignment.MiddleLeft,Text="等待计算",
                 BackColor=Color.FromArgb(238,245,255),ForeColor=Color.FromArgb(29,78,160)};
+            value.EnabledChanged+=delegate{
+                value.BackColor=value.Enabled?Color.FromArgb(238,245,255):SystemColors.Control;
+            };
             parent.Controls.Add(value);
             automatic.Add(editor,toggle);effective.Add(editor,value);
             group.Add(toggle);

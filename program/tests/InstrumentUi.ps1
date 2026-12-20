@@ -7,6 +7,33 @@ $assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path $Exe))
 function ReadField($name,$owner=$window) {
     $owner.GetType().GetField($name,36).GetValue($owner)
 }
+function CheckChannelPanel {
+    $rail=ReadField rail
+    $sections=@($rail.Controls | Where-Object {$_ -is [Windows.Forms.FlowLayoutPanel]})
+    $titles=($sections | ForEach-Object {$_.Controls[0].Controls[0].Text}) -join ','
+    if($titles -ne '通道配置,频谱,单频精密测量' -or $rail.Controls.Count -ne 5 -or
+       $rail.HorizontalScroll.Visible -or $rail.VerticalScroll.Visible){throw "Unexpected sidebar layout $titles"}
+    foreach($section in $sections){
+        if(!$section.Visible -or $section.Bottom -gt $rail.ClientSize.Height){throw 'Hidden section'}
+        foreach($child in $section.Controls){
+            if($child.Visible -and $child.Right -gt $section.ClientSize.Width){throw "Clipped field $child"}
+        }
+    }
+    $channel=ReadField channel
+    foreach($field in 'channelAlias','channelUnit'){
+        if((ReadField $field).Parent.Top -ne $channel.Parent.Top){throw 'Channel fields wrapped'}
+    }
+    $row=(ReadField visible).Parent
+    if($row.Parent -ne $sections[0] -or $row.Bottom -lt $sections[0].Height-12){throw 'Switch row misplaced'}
+    foreach($name in 'visible','stats','psd','lockVisible'){
+        $check=ReadField $name
+        if(!$check.Visible -or $check.Parent -ne $row -or $check.Right -gt $row.Width){throw "Misplaced $name"}
+    }
+    $button=ReadField addFunction
+    $last=(ReadField acquisitionChecks)[3]
+    if(!$button.Visible -or $button.Parent -ne $last.Parent -or $button.Left -lt $last.Right -or
+       $button.Right -gt (ReadField start).Left){throw 'Insert function button misplaced'}
+}
 function WaitAnalysis {
     for($i=0;$i -lt 500;$i++){
         [Windows.Forms.Application]::DoEvents()
@@ -134,6 +161,34 @@ public static class MeasureFixture
             }
             $stats=ReadField statistics
             if(!$Baseline -and $scale -eq 1){
+                $spectrum=ReadField spectrumPanel
+                $tone=ReadField tonePanel
+                if(!$spectrum.Visible -or !$tone.Visible -or $spectrum.Enabled -or $tone.Enabled -or
+                   (ReadField virtualSelector).Visible){throw 'Initial lock or function controls'}
+                (ReadField channel).SelectedIndex=1
+                (ReadField psd).Checked=$true
+                (ReadField method).SelectedIndex=2
+                if(!$spectrum.Enabled -or $tone.Enabled){throw 'Spectrum switch affected tone'}
+                (ReadField lockVisible).Checked=$true
+                (ReadField frequency).Value=137
+                (ReadField referenceMode).SelectedIndex=2
+                if(!(ReadField referenceChannel).Visible -or (ReadField referenceChannel).Text -ne 'ai0'){
+                    throw 'External reference selection'
+                }
+                (ReadField channel).SelectedIndex=0
+                foreach($field in 'frequency','lockQuantity','method','logX','linearY','frequencyMin','toneStart'){
+                    if((ReadField $field).Enabled -or !(ReadField $field).Visible){throw "Lock failed for $field"}
+                }
+                if((ReadField lockVisible).Checked -or (ReadField psd).Checked){throw 'Channel switches leaked'}
+                (ReadField channel).SelectedIndex=1
+                if(!$tone.Enabled -or !$spectrum.Enabled -or (ReadField frequency).Value -ne 137 -or
+                   (ReadField method).SelectedIndex -ne 2 -or (ReadField referenceMode).SelectedIndex -ne 2){
+                    throw 'Channel settings lost'
+                }
+                (ReadField psd).Checked=$false
+                (ReadField lockVisible).Checked=$false
+                (ReadField channel).SelectedIndex=0
+                'PASS shared channel selection, independent analysis settings and disabled sections'
                 (ReadField lockVisible).Checked=$true
                 if(!$stats.Visible -or !$stats.Rows[0].Visible -or $stats.Columns[2].Visible -or !$stats.Columns[13].Visible){
                     throw 'Single-tone analysis should create its own stats row'
@@ -177,6 +232,7 @@ public static class MeasureFixture
                 }
                 "scale $scale width $width plot areas $areas"
                 if($Baseline){continue}
+                CheckChannelPanel
                 $bar=(ReadField start).Parent
                 $footer=ReadField help
                 foreach($strip in $bar,$footer){
@@ -366,6 +422,18 @@ public static class MeasureFixture
                 (ReadField mode).SelectedIndex=0
                 if((Test-Path $roots[2]) -or (Test-Path $roots[3])){throw 'Stale continuous frame files'}
                 'PASS release superseded, displayed and pending continuous view files'
+                $cfg='{"Kind":"data","VirtualChannels":[{"Name":"f1","Expression":"ai0*2","Enabled":true}]}'
+                $window.GetType().GetMethod('ApplyAnalysisConfig',36).Invoke($window,@($cfg))
+                (ReadField channel).SelectedIndex=4
+                if(!(ReadField editFunction).Visible -or !(ReadField virtualActive).Checked -or
+                   (ReadField channel).Text -ne 'f1'){throw 'Missing function controls'}
+                (ReadField lockVisible).Checked=$true
+                (ReadField virtualActive).Checked=$false
+                if((ReadField channel).Text -ne 'ai0' -or (ReadField tonePanel).Enabled){throw 'Function fallback'}
+                (ReadField virtualActive).Checked=$true
+                (ReadField channel).SelectedIndex=4
+                if(!(ReadField tonePanel).Enabled){throw 'Function settings lost'}
+                'PASS function channel editing, fallback and reactivation'
             }
             "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
         }finally{$window.Close();$window.Dispose()}

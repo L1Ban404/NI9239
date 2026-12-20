@@ -42,6 +42,10 @@ try {
     $save=ReadField save
     $bounds=$help.Bounds
     if($stop.Enabled -or $save.Parent -ne $help -or $save.Bottom -gt $help.Height -or $save.Right -gt (ReadField StatusLeft $help)){throw 'Unexpected layout'}
+    HoverAt (Center (ReadField method)) -1200 '^$'
+    HoverAt (Center (ReadField method)) -700 '通道配置.*频谱'
+    HoverAt (Center (ReadField frequency)) -600 '^$'
+    HoverAt (Center (ReadField frequency)) -100 '通道配置.*单频精密测量'
     HoverAt (Center $stop) 0 '^$'
     HoverAt (Center $stop) 499 '^$'
     HoverAt (Center $save) 500 '^$'

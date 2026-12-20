@@ -170,7 +170,8 @@ namespace Ni9239
             if(control==stop)return "当前没有运行中的任务。开始采样或分析后可停止。";
             if(control==save && activeMode==2)return "持续采样无法保存。请切换到单次采样后重新采集。";
             if(busy && !continuous && !analyzing)return "任务运行中。请等待完成或停止当前任务后再操作。";
-            if(measurementControls.Contains(control) && !lockVisible.Checked)return "请先在精密单频测量中启用当前通道。";
+            if(spectrumPanel.Contains(control) && !psd.Checked)return "请先在“通道配置”中勾选“频谱”。";
+            if(tonePanel.Contains(control) && !lockVisible.Checked)return "请先在“通道配置”中勾选“单频精密测量”。";
             if(control==referenceChannel && referenceChannel.Items.Count==0)return "没有其他参考通道。请先开启另一条同频输入通道。";
             if(continuous)return "持续采样中。停止当前任务后可操作。";
             if(analyzing)return "正在自动分析。分析结束后可操作。";
@@ -212,7 +213,7 @@ namespace Ni9239
             help.Bind(virtualSelector,"选择要编辑或启用的函数通道。");
             help.Bind(virtualActive,()=>(virtualActive.Checked?"关闭 ":"开启 ")+virtualSelector.Text+" 并更新分析。");
 
-            help.Bind(channel,"选择要设置的通道。时域、统计、预处理和频谱按通道分别设置。");
+            help.Bind(channel,"选择通道，切换该通道的预处理、时域、统计、频谱和单频设置。");
             help.Bind(visible,()=>(visible.Checked?"隐藏 ":"显示 ")+ChannelName(editorChannel)+" 的时域波形。");
             help.Bind(stats,()=>(stats.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的统计。无可靠周期时按所选区间计算。");
             help.Bind(channelAlias,"设置图例、表格和导出数据中的通道名称。");
@@ -221,7 +222,7 @@ namespace Ni9239
             help.Bind(cutoff,()=>filter.SelectedIndex==4?"设置要抑制的干扰中心频率。":filter.SelectedIndex==3?"设置带通下限，应小于上限。":"设置高通或低通滤波的截止频率。");
             help.Bind(highCutoff,"设置带通上限，应高于下限且低于采样率的一半。");
             help.Bind(notchQ,"品质因数 Q 越大，抑制的频带越窄。");
-            help.Bind(psd,()=>(psd.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的功率谱密度计算。在通道与输入中切换通道。");
+            help.Bind(psd,()=>(psd.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的功率谱密度计算。");
             help.Bind(logX,()=>logX.Checked?"切换到线性频率轴。":"改用对数频率轴，隐藏零频点。");
             help.Bind(linearY,()=>linearY.Checked?"用分贝显示功率谱密度。":"按线性刻度显示功率谱密度。");
             help.Bind(method,()=>method.SelectedIndex==1?"Welch 按目标频率间隔分段平均，减小谱线波动。":method.SelectedIndex==2?"按原采样率和指定 FFT 点数计算分段频谱。":"使用整个分析区间，获得更细的频率间隔。");
@@ -231,8 +232,7 @@ namespace Ni9239
             help.Bind(frequencyMin,"分析和导出频带的起点，须小于上限。");
             help.Bind(frequencyMax,"分析和导出频带的终点，须大于下限。");
             help.Bind(dataStatus,()=>dataStatus.Text);
-            help.Bind(lockChannel,"选择要单独设置的测量通道，可同时启用多个通道。");
-            help.Bind(lockVisible,()=>(lockVisible.Checked?"关闭 ":"开启 ")+ChannelName(lockEditor)+" 的精密单频测量。");
+            help.Bind(lockVisible,()=>(lockVisible.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的单频精密测量。");
             help.Bind(referenceMode,()=>new[]{"在目标频率附近搜索候选信号。","只测指定频率，不跟踪频偏。","用另一通道的同频信号跟踪相位。","分段计算功率再平均，适合相位不稳定的信号。"}[Math.Max(0,referenceMode.SelectedIndex)]);
             help.Bind(referenceChannel,"选择另一路清晰、同频的正弦信号作为相位参考。");
             help.Bind(frequency,()=>searchRange.Visible?"设置搜索中心频率。搜索范围为目标频率加减搜索半宽。":"设置待测信号的目标频率，单位为 Hz。");

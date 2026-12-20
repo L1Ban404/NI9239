@@ -9,7 +9,7 @@ namespace Ni9239
 {
     public sealed partial class MainWindow
     {
-        readonly FlowLayoutPanel rail=new FlowLayoutPanel{Dock=DockStyle.Left,Width=334,AutoScroll=true,WrapContents=false,FlowDirection=FlowDirection.TopDown,Padding=new Padding(3)};
+        readonly FlowLayoutPanel rail=new FlowLayoutPanel{Dock=DockStyle.Left,Width=326,AutoScroll=true,WrapContents=false,FlowDirection=FlowDirection.TopDown,Padding=new Padding(3)};
         readonly Panel canvas=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(3)};
         readonly Panel stack=new Panel();
         readonly CheckBox psd=new CheckBox{Text="频谱",AutoSize=true},stats=new CheckBox{Text="统计",AutoSize=true};
@@ -19,54 +19,76 @@ namespace Ni9239
         readonly Label empty=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Color.SlateGray,BackColor=Color.White,Text="仅采集数据\r\n\r\n在左侧选择通道，开启时域、频谱、统计或单频测量。"};
         readonly List<Control> panes=new List<Control>();
         int expanded=-1, mask=-1;
-        void AddSection(string title, FlowLayoutPanel content,bool open)
+        readonly FlowLayoutPanel spectrumPanel=Bar(),tonePanel=Bar();
+
+        void AddSection(string title,FlowLayoutPanel content,CheckBox toggle=null,params Control[] extras)
         {
-            content.Dock=DockStyle.None; content.Padding=new Padding(6,3,4,3);content.Margin=new Padding(3,0,3,1);
-            content.MinimumSize=new Size(302,0);content.MaximumSize=new Size(302,0);
-            content.Visible=open;
-            Button header=Button("",delegate{content.Visible=!content.Visible;});
-            header.BackColor=Color.FromArgb(238,244,252);header.ForeColor=Color.FromArgb(24,66,125);
-            header.Margin=new Padding(3,3,3,1);header.AutoSize=false;header.Width=302;header.Height=32;header.MinimumSize=Size.Empty;header.Padding=new Padding(8,0,0,0);header.TextAlign=ContentAlignment.MiddleLeft;
-            help.Bind(header,()=>(content.Visible?"收起":"展开")+title+"设置，保留当前参数。");
-            header.Text=(open?"−  ":"＋  ")+title;
-            content.VisibleChanged+=delegate{header.Text=(content.Visible?"−  ":"＋  ")+title;};
-            rail.Controls.Add(header);rail.Controls.Add(content);
+            const int width=302;
+            content.Dock=DockStyle.None;
+            content.Padding=new Padding(7,2,1,2);
+            content.Margin=Padding.Empty;
+            content.MinimumSize=content.MaximumSize=new Size(width,0);
+            var header=new StatusLabel{Text=title,Width=100,Height=24,Margin=Padding.Empty,
+                ForeColor=Color.FromArgb(24,66,125),TextAlign=ContentAlignment.MiddleLeft,
+                Font=new Font(Font,FontStyle.Bold)};
+            var heading=new FlowLayoutPanel{Width=284,Height=25,WrapContents=false,Margin=Padding.Empty};
+            heading.Controls.Add(header);
+            heading.Controls.AddRange(extras);
+            content.Controls.Add(heading);
+            content.Controls.SetChildIndex(heading,0);
+            content.SetFlowBreak(heading,true);
+            if(toggle!=null)
+            {
+                rail.Controls.Add(new Panel{Width=width,Height=1,Margin=Padding.Empty,
+                    BackColor=Color.FromArgb(189,202,219)});
+                Action sync=delegate{
+                    content.Enabled=toggle.Checked;
+                    content.BackColor=toggle.Checked?Color.White:Color.FromArgb(239,241,244);
+                };
+                toggle.CheckedChanged+=delegate{sync();};
+                sync();
+            }
+            rail.Controls.Add(content);
         }
-        void AddSwitches(FlowLayoutPanel input,FlowLayoutPanel freq)
+
+        void AddSwitches(FlowLayoutPanel input)
         {
-            input.Controls.RemoveAt(0);freq.Controls.RemoveAt(0);
-            visible.Text="时域";visible.Margin=psd.Margin=stats.Margin=new Padding(4,8,10,8);
-            input.Controls.Add(stats);input.Controls.SetChildIndex(stats,2);
-            visible.Margin=stats.Margin=new Padding(3,23,9,0);
-            input.SetFlowBreak(stats,true);
-            freq.Controls.Add(psd);
-            psd.Margin=new Padding(3,4,8,4);
+            var row=FieldRow(input);
+            row.Margin=new Padding(0,2,0,2);
+            foreach(var box in new[]{visible,stats,psd,lockVisible})
+            {
+                box.Margin=new Padding(0,2,5,2);
+                row.Controls.Add(box);
+                dataControls.Add(box);
+            }
+            foreach(CheckBox box in new[]{psd,stats})box.CheckedChanged+=delegate{if(!suppress)SaveEditor();};
+        }
+
+        void BuildSpectrum()
+        {
+            var freq=spectrumPanel;
             frequencyMin.Increment=frequencyMax.Increment=.001m;
-            method.Width=137;method.Items.AddRange(new object[]{"全记录","Welch · 间隔","原采样率 · 点数"});
+            method.Items.AddRange(new object[]{"全记录","Welch · 间隔","原采样率 · 点数"});
             method.SelectedIndex=0;
-            Field(freq,"计算模式",method,dataControls);AutomaticField(freq,"重叠率 %",overlap,dataControls);
-            freq.Controls.SetChildIndex(method.Parent,0);freq.Controls.SetChildIndex(overlap.Parent,1);
+            method.Width=200;
+            InlineField(freq,"计算模式",method,82);
             freq.SetFlowBreak(method.Parent,true);
-            freq.SetFlowBreak(fftSize.Parent,true);
-            freq.SetFlowBreak(resolution.Parent,true);
-            frequencyMin.Parent.Width=frequencyMax.Parent.Width=138;
+            spectrumRow=FieldRow(freq);
+            AutomaticField(spectrumRow,"FFT 点数",fftSize,dataControls);
+            AutomaticField(spectrumRow,"间隔 / Hz",resolution,dataControls);
+            AutomaticField(spectrumRow,"重叠率 %",overlap,dataControls);
             frequencyMin.Width=frequencyMax.Width=138;
-            frequencyMin.Parent.Controls[0].Text="频带下限 / Hz";
-            frequencyMax.Parent.Controls[0].Text="频带上限 / Hz";
+            Field(freq,"频带下限 / Hz",frequencyMin,dataControls);
+            Field(freq,"频带上限 / Hz",frequencyMax,dataControls);
             freq.SetFlowBreak(frequencyMax.Parent,true);
-            freq.Controls.Add(logX);freq.Controls.Add(linearY);
-            freq.Controls.SetChildIndex(psd,0);
-            freq.Controls.SetChildIndex(logX,1);
-            freq.Controls.SetChildIndex(linearY,2);
-            freq.SetFlowBreak(linearY,true);
-            foreach(CheckBox box in new[]{psd,stats}){dataControls.Add(box);box.CheckedChanged+=delegate{if(!suppress)SaveEditor();};}
+            logX.Margin=linearY.Margin=new Padding(0,2,8,0);
             foreach(CheckBox box in new[]{logX,linearY})box.CheckedChanged+=delegate{if(displayedData!=null)RenderData(displayedData,false);};
             method.SelectedIndexChanged+=delegate{if(!suppress){SaveEditor();SyncPanels();}};
             overlap.ValueChanged+=delegate{if(!suppress)SaveEditor();};
+            AddSection("频谱",freq,psd,logX,linearY);
         }
         void LoadSpectrum(ChannelProcessingOptions c)
         {
-            psd.Text="启用 "+(editorChannel<4?"ai"+editorChannel:"f"+(editorChannel-3));
             visible.Checked=c.TimeEnabled;psd.Checked=c.PsdEnabled;stats.Checked=c.StatsEnabled;
             method.SelectedIndex=c.SpectrumMode=="points"?2:c.SpectrumMode=="welch"?1:0;
             ToggleEditor(fftSize,c.AutoFft);ToggleEditor(resolution,c.AutoSpacing);ToggleEditor(overlap,c.AutoOverlap);
@@ -206,9 +228,9 @@ namespace Ni9239
                     int c=Convert.ToInt32(row["channel"],Inv);
                     if(c<0||c>=lockSettings.Length||!lockSettings[c].Enabled||!Convert.ToBoolean(row["enabled"],Inv))continue;
                     bool error=row.ContainsKey("error");
-                    if(c==lockEditor || (!lockSettings[lockEditor].Enabled && c==Array.FindIndex(lockSettings,cfg=>cfg.Enabled && captureMask[cfg.Channel])))
+                    if(c==editorChannel || (!lockSettings[editorChannel].Enabled && c==Array.FindIndex(lockSettings,cfg=>cfg.Enabled && captureMask[cfg.Channel])))
                     {
-                        if(c==lockEditor && !analysisPending && !analyzing)
+                        if(c==editorChannel && !analysisPending && !analyzing)
                         {
                             Actual(segmentTime,row,"segmentSeconds","s");Actual(tracking,row,"trackingSeconds","s");
                         }
@@ -469,7 +491,7 @@ namespace Ni9239
             bool edit=!busy||continuous||analyzing;
             bool welch=method.SelectedIndex==1,points=method.SelectedIndex==2;
             resolution.Parent.Visible=welch;
-            overlap.Parent.Visible=welch||points;
+            spectrumRow.Visible=welch||points;
             fftSize.Parent.Visible=points;
             resolution.Enabled=edit&&welch;
             overlap.Enabled=edit&&(welch||points);
