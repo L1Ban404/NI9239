@@ -177,8 +177,8 @@ internal sealed class EditorCommitFilter : IMessageFilter
         {
             statistics.ReadOnly=true;statistics.AllowUserToAddRows=false;statistics.AllowUserToDeleteRows=false;statistics.AllowUserToResizeRows=false;statistics.RowHeadersVisible=false;statistics.BackgroundColor=Color.White;statistics.BorderStyle=BorderStyle.None;statistics.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;statistics.SelectionMode=DataGridViewSelectionMode.FullRowSelect;
             statistics.EnableHeadersVisualStyles=false;statistics.ColumnHeadersHeight=29;statistics.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;statistics.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(248,250,252);statistics.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(100,116,139);statistics.DefaultCellStyle.ForeColor=Color.FromArgb(51,65,85);statistics.DefaultCellStyle.SelectionBackColor=Color.FromArgb(235,242,255);statistics.DefaultCellStyle.SelectionForeColor=Color.FromArgb(30,64,175);statistics.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;statistics.GridColor=Color.FromArgb(237,241,246);statistics.RowTemplate.Height=26;statistics.DefaultCellStyle.Padding=new Padding(3,0,2,0);
-            string[] titles={"通道 / 处理","周期数","频率 / Hz","均值","有效值","标准差","最小值","最大值","峰峰值","幅值","单位"};
-            int[] widths={112,62,108,86,86,86,86,86,86,86,70};
+            string[] titles={"通道 / 处理","周期数","频率 / Hz","直流均值","总有效值","交流有效值","最小值","最大值","峰峰值","交流等效峰值","单位"};
+            int[] widths={112,62,108,86,86,100,86,86,86,116,70};
             for(int i=0;i<titles.Length;i++)
             {
                 int col=statistics.Columns.Add(titles[i],titles[i]);
@@ -199,9 +199,10 @@ internal sealed class EditorCommitFilter : IMessageFilter
             };
             statistics.Columns[1].ToolTipText="当前分析区间内用于统计的完整周期数";
             statistics.Columns[2].ToolTipText="时域测频，独立于频谱频带。悬停查看方法或不可用原因。";
+            statistics.Columns[3].ToolTipText="处理后信号的整周期均值。测量原始直流偏置时请选择直流 DC 耦合。";
             statistics.Columns[4].ToolTipText="整周期均方根（RMS），包含直流分量";
             statistics.Columns[5].ToolTipText="整周期总体标准差（去除均值后的有效值）";
-            statistics.Columns[9].ToolTipText="幅值 = √2 × 整周期有效值（含直流）。对无直流偏置的正弦波，该值等于峰值。";
+            statistics.Columns[9].ToolTipText="√2 × 交流有效值。对带直流偏置的正弦波，等于正弦分量的峰值。其他波形按等有效值正弦波折算。";
             for(int c=0;c<4;c++)statistics.Rows.Add("ai"+c,"0","—","—","—","—","—","—","—","—","无量纲");
         }
         void BuildLock()
@@ -480,7 +481,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         void RenderCycleRow(DataGridViewRow display,Dictionary<string,object> row)
         {
-            string[] keys={"cycleCount","frequencyHz","meanV","rmsV","cycleStdDev","minV","maxV","peakToPeakV","amplitude"};
+            string[] keys={"cycleCount","frequencyHz","meanV","rmsV","cycleStdDev","minV","maxV","peakToPeakV","acEquivalentPeak"};
             string reason=Value(row,"frequencyReason");
             if(Value(row,"frequencyMethod")=="sine_fit")reason="短记录正弦拟合";
             else if(Value(row,"frequencyMethod")=="edge_regression")reason="同向边沿插值与周期回归";

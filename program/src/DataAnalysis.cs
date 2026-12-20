@@ -202,7 +202,7 @@ namespace Ni9239
             using (StreamWriter statsWriter = settings.Any(x=>x.StatsEnabled && captured[x.Channel]) ? Csv(statisticsFile):null)
             using (StreamWriter spectrumWriter = spectra.Any(x=>x) ? Csv(spectrumFile):null)
             {
-                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_amplitude,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz");
+                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_ac_equivalent_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz");
                 if(spectrumWriter!=null) spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int c = 0; c < channelCount; c++)
                 {
@@ -267,7 +267,7 @@ namespace Ni9239
                     statsWriter.WriteLine(string.Join(",",new[]{
                         SessionIO.ChannelLabel(session,c),count.ToString(Inv),cycles[c].Cycles.ToString(Inv),
                         field("frequencyHz"),field("meanV"),field("rmsV"),field("cycleStdDev"),
-                        field("minV"),field("maxV"),field("peakToPeakV"),field("amplitude"),
+                        field("minV"),field("maxV"),field("peakToPeakV"),field("acEquivalentPeak"),
                         DataCsvText(unit),DataCsvText(alias),cycles[c].Cycles>0?"1":"0",cycles[c].Method,
                         DataCsvText(cycles[c].Reason),field("cycleStartOffsetSamples"),field("cycleEndOffsetSamples"),
                         channel.Filter,field("fftSize"),field("resolutionHz"),field("segments"),field("peakFrequencyHz"),
@@ -281,7 +281,7 @@ namespace Ni9239
             summary["spectrumPolicy"] = "Full-record zoom CZT or Welch PSD after channel filtering; periodic Hann; configurable overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
             summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv use the full selection; statistics use complete periods only";
             summary["frequencyPolicy"] = "frequencyHz: same-slope crossing regression with optional short sinusoid fit. peakFrequencyHz: independent in-band PSD maximum.";
-            summary["statisticsPolicy"] = "Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. Amplitude = sqrt(2) * RMS. count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
+            summary["statisticsPolicy"] = "Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. AC equivalent peak = sqrt(2) * RMS after subtracting the whole-cycle mean (cycleStdDev). count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
             summary["timeSeriesCsvExported"] = options.StoreTimeSeriesCsv;
             summary["enablePolicy"] = "disabled data-analysis channels produce no plots/statistics/spectrum CSV; their shared filter is bypassed";
             result.Summary = summary; result.OutputFiles = new[]{options.StoreTimeSeriesCsv?processedFile:null,settings.Any(x=>x.StatsEnabled && captured[x.Channel])?statisticsFile:null,spectra.Any(x=>x)?spectrumFile:null}.Where(x=>x!=null).ToArray();
