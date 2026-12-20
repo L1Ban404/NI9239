@@ -39,6 +39,14 @@ namespace Ni9239
         private readonly Timer promoteTimer=new Timer{Interval=SystemInformation.DoubleClickTime};
         internal event Action Promote;
         internal bool Thumbnail;
+        internal Control HeaderKey;
+        internal string AxisSummary="";
+        private void SetAxisSummary(string value)
+        {
+            if(AxisSummary==value)return;
+            AxisSummary=value;
+            if(HeaderKey!=null)HeaderKey.Invalidate();
+        }
         private bool pressed;
         private Point press;
         private void Changed(){stale=true;Invalidate();}
@@ -93,6 +101,7 @@ namespace Ni9239
         {
             if (!preserveView) CancelDrag();
             Curves = curves ?? new List<Curve>();
+            if(HeaderKey!=null)HeaderKey.Invalidate();
             XLabel = x ?? ""; YLabel = y ?? ""; Caption = caption ?? "";
             AccessibleDescription = Caption + "；横轴 " + XLabel + "；纵轴 " + YLabel +
                 "；滚轮缩放，Ctrl 仅横轴，Shift 仅纵轴；左键框选，右键或中键平移；双击或 Home 复位";
@@ -299,21 +308,21 @@ namespace Ni9239
                     float line = (float)Math.Ceiling(Font.GetHeight(g)) + 2 * scale;
                     float tickLine = (float)Math.Ceiling(numberFont.GetHeight(g)) + 2 * scale;
                     float available = Math.Max(1, Width - 2 * pad);
-                    bool compact = Height < 190 * scale;
-                    float headerBottom = pad;
-                    float headerWidth = available;
-                    if (!exporting && Controls.Count > 0) headerWidth = Math.Max(1, available - 63 * scale);
+                    bool externalHeader=!exporting && HeaderKey!=null;
                     bool anyCurves = Curves != null && Curves.Count > 0;
-                    string title=exporting?Caption:Controls.Count>0?"时域":"";
-                    float labelWidth=title.Length==0?0:Math.Min(headerWidth*.48f,Measure(g,title,titleFont).Width+10*scale);
-                    if(title.Length>0)DrawText(g,title,titleFont,Ink,new RectangleF(pad,headerBottom,labelWidth,line));
-                    bool combine=compact && anyCurves && Curves.Count==1;
-                    float legend=combine?0:DrawLegend(g,pad+labelWidth,headerBottom,headerWidth-labelWidth,line,scale,true);
-                    headerBottom+=Math.Max(legend,!combine && title.Length>0?line+3*scale:0);
+                    float headerBottom=externalHeader?0:pad;
+                    if(!externalHeader)
+                    {
+                        float titleWidth=Math.Min(available*.48f,Measure(g,Caption,titleFont).Width+10*scale);
+                        DrawText(g,Caption,titleFont,Ink,new RectangleF(pad,pad,titleWidth,line));
+                        float legend=DrawLegend(g,pad+titleWidth,pad,available-titleWidth,line,scale,false);
+                        headerBottom+=Math.Max(legend,line+3*scale);
+                    }
                     double xmin, xmax, ymin, ymax;
                     bool hasData = GetDataBounds(out xmin, out xmax, out ymin, out ymax);
                     if (!hasData)
                     {
+                        if(externalHeader)SetAxisSummary("");
                         DrawEmpty(g, new RectangleF(pad, headerBottom + 4 * scale, available,
                             Math.Max(1, Height - headerBottom - pad - 4 * scale)), line, scale, anyCurves);
                         return;
@@ -321,8 +330,7 @@ namespace Ni9239
 
                     float top = headerBottom + tickLine/2 + 3*scale;
                     float bottomSpace=tickLine+8*scale;
-                    bool showYTitle=!compact;
-                    top+=showYTitle?line:tickLine;
+                    if(!externalHeader)top+=line;
                     float plotHeight = Math.Max(1, Height - top - bottomSpace);
                     int yIntervals = Math.Max(1, Math.Min(6, (int)(plotHeight / (tickLine + 17 * scale))));
                     AxisTicks yt = FitYTicks(ymin, ymax, yIntervals, plotHeight, tickLine, scale);
@@ -341,21 +349,17 @@ namespace Ni9239
                     AxisTicks xt = FitXTicks(g, numberFont, xmin, xmax, plot.Width, scale);
                     if(LogFrequency){xt.Offset=0;xt.Exponent=0;for(int j=0;j<xt.Values.Count;j++)xt.Labels[j]=Math.Pow(10,xt.Values[j]).ToString("G12",Inv);}
 
-                    if(!showYTitle)
+                    if(externalHeader)
                     {
-                        // A compact panel must still explain tick units and offsets.
-                        string axes=AxisTitle(YLabel,yt)+"   ·   "+AxisTitle(XLabel,xt);
-                        float offset=combine?labelWidth:0;
-                        if(combine)
-                        {
-                            string name=Curves[0].Name;
-                            if(Measure(g,name+"    "+axes,numberFont).Width<headerWidth-offset)
-                                axes=name+"    "+axes;
-                        }
-                        DrawText(g,axes,numberFont,combine?Curves[0].Color:Muted,
-                            new RectangleF(pad+offset,headerBottom,combine?headerWidth-offset:available,tickLine));
+                        string y=YLabel.StartsWith("功率谱密度 / ")?YLabel.Substring("功率谱密度 / ".Length):
+                            YLabel.StartsWith("信号 / ")?YLabel.Substring("信号 / ".Length):
+                            YLabel.StartsWith("有效值 / ")?YLabel.Substring("有效值 / ".Length):
+                            YLabel=="相对目标频偏 / Hz"?"频偏 Hz":YLabel;
+                        if(y=="U（各通道见图例）")y="各通道单位";
+                        string x=LogFrequency?"Hz（对数）":XLabel=="频率 / Hz"?"Hz":XLabel=="时间 / s"?"s":XLabel;
+                        SetAxisSummary(AxisTitle(y,yt)+"  |  "+AxisTitle(x,xt));
                     }
-                    if (showYTitle)
+                    else
                     {
                         float axisWidth = hasRightAxis ? (available - 12 * scale) / 2 : available*.66f;
                         if(!hasRightAxis)DrawText(g, AxisTitle(XLabel,xt), Font, Muted,
@@ -585,18 +589,42 @@ namespace Ni9239
             Capture = false; Cursor = Cursors.Default; Changed();
         }
 
+        internal void PaintKey(Graphics g,bool time)
+        {
+            if(Curves.Count==0 || AxisSummary=="")return;
+            int w=HeaderKey.Width,h=HeaderKey.Height;
+            float scale=Math.Max(.75f,g.DpiX/96f);
+            float axisWidth=Math.Min(w,Measure(g,AxisSummary,Font).Width+6*scale);
+            DrawText(g,AxisSummary,Font,Muted,new RectangleF(w-axisWidth,0,axisWidth,h),StringAlignment.Far);
+            if(!time && Curves.Count==1)return;
+            float space=w-axisWidth-4*scale;
+            if(space<32*scale)return;
+            DrawLegend(g,0,0,space,h,scale,true);
+        }
+
+        private string LegendName(Curve curve,bool compact)
+        {
+            string name=curve.Name??"";
+            if(compact && YLabel.StartsWith("信号 / "))
+            {
+                string suffix=YLabel.Substring(2);
+                if(name.EndsWith(suffix,StringComparison.Ordinal))return name.Substring(0,name.Length-suffix.Length);
+            }
+            return name;
+        }
+
         private float DrawLegend(Graphics g, float left, float top, float width, float line, float scale, bool compact)
         {
             if (Curves == null || Curves.Count == 0) return 0;
             int count = Curves.Count;
             float largest = 0;
             foreach (Curve c in Curves)
-                if (c != null) largest = Math.Max(largest, Measure(g, c.Name ?? "", Font).Width + 35 * scale);
+                if (c != null) largest = Math.Max(largest, Measure(g, LegendName(c,compact), Font).Width + 35 * scale);
             int columns = Math.Max(1, Math.Min(count, (int)(width / Math.Max(48 * scale, largest))));
             int rows = (count + columns - 1) / columns;
             int maxRows = compact ? 1 : 2;
             if (rows > maxRows) { columns = (count + maxRows - 1) / maxRows; rows = (count + columns - 1) / columns; }
-            float cell = width / columns;
+            float cell = compact ? Math.Min(largest,width/columns) : width/columns;
             for (int i = 0; i < count; i++)
             {
                 Curve c = Curves[i]; if (c == null) continue;
@@ -605,9 +633,10 @@ namespace Ni9239
                 using (Pen swatch = new Pen(c.Color, 2.3f * scale))
                 {
                     swatch.StartCap = swatch.EndCap = LineCap.Round;
-                    g.DrawLine(swatch, x + scale, y + line / 2, x + 14 * scale, y + line / 2);
+                    g.DrawLine(swatch, x + scale, y + line / 2, x + Math.Min(14 * scale,cell*.65f), y + line / 2);
                 }
-                DrawText(g, c.Name ?? "", Font, Muted,
+                if(cell<38*scale)continue;
+                DrawText(g, LegendName(c,compact), Font, Muted,
                     new RectangleF(x + 21 * scale, y, Math.Max(1, cell - 29 * scale), line));
             }
             return rows * (line + 2 * scale);

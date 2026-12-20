@@ -82,7 +82,7 @@ namespace Ni9239
             c.FftSize=(int)fftSize.Value;c.Overlap=(double)overlap.Value/100;
             double hz;
             if(double.TryParse(resolution.Text,NumberStyles.Float,Inv,out hz)&&hz>0&&Finite(hz))c.TargetHz=hz;
-            else if(method.SelectedIndex==1){captureStatus.Text="目标频率间隔须为正数，仍使用上次有效设置。";resolution.Text=c.TargetHz.ToString("G12",Inv);}
+            else if(method.SelectedIndex==1){CaptureMessage="目标频率间隔须为正数，仍使用上次有效设置。";resolution.Text=c.TargetHz.ToString("G12",Inv);}
         }
         void ShowBandInfo(Dictionary<string,object> row,int c)
         {
@@ -97,7 +97,7 @@ namespace Ni9239
             }
             string peak=Value(row,"psdPeakValid")=="True"?"  谱峰 "+BriefNumber(row,"peakFrequencyHz")+" Hz":"";
             dataStatus.Text=row.ContainsKey("spectrumError")?Value(row,"spectrumError"):
-                ChannelName(c)+peak+"   Δf "+BriefNumber(row,"resolutionHz")+" Hz";
+                ChannelName(c)+peak;
             string points=Value(row,"fftSize");
             string brief=dataStatus.Text;
             help.Bind(dataStatus,()=>dataStatus.Text==brief?text+peak+(points=="—"?"":"  ·  "+points+" 点"):dataStatus.Text);
@@ -106,7 +106,7 @@ namespace Ni9239
         {
             if(!psd.Checked || frequencyPlot.Curves.Count==0)
             {
-                captureStatus.Text="请选择已显示频谱的通道。";return;
+                CaptureMessage="请选择已显示频谱的通道。";return;
             }
             var view=frequencyPlot.GetViewConfiguration();
             if(!view.ContainsKey("xMinimum"))return;
@@ -120,7 +120,7 @@ namespace Ni9239
             finally{suppress=false;}
             channelSettings[editorChannel].ExplicitBand=true;
             SaveEditor();SyncPanels();
-            captureStatus.Text="已将当前通道的分析与导出范围设为 "+lo+" 至 "+hi+" Hz。";
+            CaptureMessage="已将当前通道的分析与导出范围设为 "+lo+" 至 "+hi+" Hz。";
         }
         readonly DataGridView toneTable=new DataGridView();
         bool showDiagnostics;
@@ -212,7 +212,7 @@ namespace Ni9239
                         {
                             Actual(segmentTime,row,"segmentSeconds","s");Actual(tracking,row,"trackingSeconds","s");
                         }
-                        toneValue.Text=error?"测量无效":ChannelName(c)+"   "+BriefNumber(row,"rms")+(ResultUnit(row,c)=="1"?"":" "+ResultUnit(row,c))+"  ·  "+Value(row,"quality");
+                        toneValue.Text=error?"测量无效":ChannelName(c)+"  "+BriefNumber(row,"rms")+(ResultUnit(row,c)=="1"?"":" "+ResultUnit(row,c))+"  "+Value(row,"quality").Replace("检出（估计）","估计");
                     }
                     string state=error?"测量无效":Value(row,"quality");
                     bool detected=state=="检出（估计）";
@@ -304,6 +304,8 @@ namespace Ni9239
         void BuildWorkbench()
         {
             ConfigureStatistics();statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
+            var timeArea=new Panel();
+            timeArea.Controls.Add(timePlot);
             var frequencyArea=new Panel();
             refine=Button("精算视野",ZoomBand);dataControls.Add(refine);
             help.Bind(refine,()=>!psd.Checked || frequencyPlot.Curves.Count==0?"先启用本通道的频谱并取得数据。":
@@ -311,17 +313,20 @@ namespace Ni9239
             frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);frequencyArea.Controls.Add(refine);
             var lockArea=new Panel();
             lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);lockArea.Controls.Add(toneValue);
-            help.Bind(toneValue,()=>toneValue.Text+" · 选中通道的单频有效值，点击小图查看测量状态。");
+            help.Bind(toneValue,()=>toneValue.Text.Replace("  估计","  检出（估计）")+" · 选中通道的单频有效值，点击小图查看测量状态。");
             foreach(var info in new[]{toneValue,dataStatus})
             {
                 info.AutoSize=false;info.TextAlign=ContentAlignment.MiddleLeft;
+                info.TextChanged+=delegate{SizeStack();};
+                info.Cursor=Cursors.Hand;
+                info.Click+=delegate{Promote(info==dataStatus?1:2);};
                 info.Font=resultBold;info.ForeColor=Color.FromArgb(27,88,174);
             }
             moreColumns=Button("展开指标",delegate{detailedStats=!detailedStats;SetColumns();SizeStack();});
             help.Bind(moreColumns,()=>detailedStats?"只显示核心读数。":"展开周期数、极值和峰峰值。");
             statisticsPanel.Controls.Add(moreColumns);
             SetColumns();
-            panes.AddRange(new Control[]{timePlot,frequencyArea,lockArea,statisticsPanel});
+            panes.AddRange(new Control[]{timeArea,frequencyArea,lockArea,statisticsPanel});
             for(int i=0;i<panes.Count;i++)
             {
                 int index=i;var pane=panes[i];
@@ -329,19 +334,24 @@ namespace Ni9239
                 var zoom=zoomButtons[i]=Button("放大",delegate{expanded=expanded==index?-1:index;SyncPanels();});
                 pane.Controls.Add(zoom);zoom.BringToFront();
                 help.Bind(zoom,()=>expanded==index?"恢复多图布局。":"单独放大此面板，再点还原可恢复布局。");
-                if(i!=0)
+                var title=titles[i]=new Label{Text=new[]{"时域","频谱","单频","统计"}[i],AutoSize=false,
+                    TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(30,64,120),Font=resultBold};
+                pane.Controls.Add(title);
+                if(i<3)
                 {
-                    var title=titles[i]=new Label{Text=new[]{"","频谱","单频","统计"}[i],AutoSize=false,
-                        TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(30,64,120),Font=resultBold};
-                    pane.Controls.Add(title);
-                    if(i!=3)
-                    {
-                        title.Cursor=Cursors.Hand;
-                        title.Click+=delegate{Promote(index);};
-                        help.Bind(title,()=>mainPlot==index?"当前主图。":"单击设为主图，并保留缩放范围。");
-                    }
+                    var plot=Plot(i);
+                    var key=plot.HeaderKey=new Panel{Cursor=Cursors.Hand};
+                    key.Resize+=delegate{key.Invalidate();};
+                    pane.Controls.Add(key);
+                    key.Paint+=(sender,e)=>plot.PaintKey(e.Graphics,index==0);
+                    help.Bind(key,()=>"纵轴 "+plot.YLabel+"  ·  横轴 "+plot.XLabel+"    "+plot.AxisSummary+"    "+
+                        String.Join("  ",plot.Curves.Select(c=>c.Name)));
+                    title.Cursor=Cursors.Hand;
+                    title.Click+=delegate{Promote(index);};
+                    key.Click+=delegate{Promote(index);};
+                    help.Bind(title,()=>mainPlot==index?"当前主图。":"单击设为主图，并保留缩放范围。");
+                    plot.Promote+=delegate{Promote(index);};
                 }
-                if(i<3)Plot(i).Promote+=delegate{Promote(index);};
                 stack.Controls.Add(pane);
             }
             foreach(var button in zoomButtons.Concat(new[]{moreColumns,detailButton,refine}))
@@ -403,24 +413,33 @@ namespace Ni9239
                         pane.SetBounds(left,large+gap,pos==1?split:w-left,Math.Max(1,space-large-gap));
                     }
                     pane.Visible=true;
-                    pane.Padding=new Padding(0,i==0?0:bar,0,0);
+                    pane.Padding=new Padding(0,bar,0,0);
                     var zoom=zoomButtons[i];zoom.Text=expanded==i?"还原":"放大";
                     zoom.SetBounds(pane.Width-buttonWidth-3,2,buttonWidth,bar-4);
-                    if(i==0)continue;
-                    titles[i].SetBounds(8,0,buttonWidth,bar);
-                    var action=i==1?refine:i==2?detailButton:moreColumns;
-                    action.SetBounds(zoom.Left-bar*3-4,2,bar*3,bar-4);
-                    action.Visible=!mini;
+                    titles[i].SetBounds(8,0,LabelWidth(titles[i])+5,bar);
+                    int end=zoom.Left-5;
+                    if(i!=0)
+                    {
+                        var action=i==1?refine:i==2?detailButton:moreColumns;
+                        action.SetBounds(zoom.Left-bar*3-4,2,bar*3,bar-4);
+                        action.Visible=!mini;
+                        if(!mini)end=action.Left-5;
+                    }
                     if(i==2)
                     {
                         toneTable.Width=Math.Min(320*Font.Height/18,pane.Width*2/5);
                         toneTable.Visible=!mini;
                     }
-                    if(i!=3)
+                    if(i==3)continue;
+                    int keyLeft=titles[i].Right;
+                    if(i!=0)
                     {
                         var info=i==1?dataStatus:toneValue;
-                        info.SetBounds(titles[i].Right,0,Math.Max(0,(mini?zoom.Left:action.Left)-titles[i].Right-4),bar);
+                        int width=Math.Min(Math.Max(0,end-keyLeft),LabelWidth(info)+4);
+                        info.SetBounds(keyLeft,0,width,bar);
+                        keyLeft+=width;
                     }
+                    Plot(i).HeaderKey.SetBounds(keyLeft,0,Math.Max(0,end-keyLeft),bar);
                 }
             }
             finally{placing=false;}

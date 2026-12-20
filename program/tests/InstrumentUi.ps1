@@ -91,6 +91,24 @@ try{
                 }
                 "scale $scale width $width plot areas $areas"
                 if($Baseline){continue}
+                $bar=(ReadField start).Parent
+                $footer=ReadField help
+                foreach($strip in $bar,$footer){
+                    $edge=0
+                    foreach($child in ($strip.Controls | Where-Object Visible | Sort-Object Left)){
+                        if($child.Right -gt $strip.Width -or $child.Left -lt $edge -or $child.Top -lt 0 -or $child.Bottom -gt $strip.Height){
+                            throw "Overlapping or clipped control $($child.Text) $($child.Bounds) in $($strip.Size)"
+                        }
+                        $edge=$child.Right
+                    }
+                    if($strip -eq $footer -and $edge -gt (ReadField StatusLeft $footer)){throw 'Footer overlaps help'}
+                }
+                if((ReadField workbench).Bottom -gt $footer.Top -or (ReadField workbench).Top -lt $bar.Bottom){throw 'Workbench overlap'}
+                foreach($name in 'timePlot','frequencyPlot','lockPlot'){
+                    $chart=ReadField $name
+                    $key=ReadField HeaderKey $chart
+                    if($key.Bottom -gt $chart.Top -or (PlotRectangle $chart).Top -gt $window.Font.Height){throw "Second header in $name"}
+                }
                 foreach($check in (ReadField acquisitionChecks)){
                     if($check.Right -gt $check.Parent.Width){throw 'Channel clipped'}
                 }

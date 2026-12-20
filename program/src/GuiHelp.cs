@@ -16,7 +16,16 @@ namespace Ni9239
         readonly Dictionary<Control,Func<string>> hints=new Dictionary<Control,Func<string>>();
         readonly Dictionary<DataGridView,Func<int,int,string>> grids=new Dictionary<DataGridView,Func<int,int,string>>();
         readonly List<ContextMenuStrip> menus=new List<ContextMenuStrip>();
+        readonly Dictionary<ToolStripItem,Func<string>> menuHints=new Dictionary<ToolStripItem,Func<string>>();
         internal Func<Control,string> DisabledReason;
+        internal int StatusLeft=10;
+        string status="";
+        internal void SetStatus(string value){if(status!=value){status=value;Invalidate();}}
+        internal void BindMenu(ContextMenuStrip menu,ToolStripItem item,Func<string> hint)
+        {
+            if(!menus.Contains(menu))menus.Add(menu);
+            menuHints[item]=hint;
+        }
         ComboBox openList;
         object target;
         int row,column;
@@ -57,8 +66,8 @@ namespace Ni9239
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var bounds=new Rectangle(10,0,Math.Max(0,Width-20),Height);
-            TextRenderer.DrawText(e.Graphics,Text,Font,bounds,ForeColor,
+            var bounds=new Rectangle(StatusLeft,0,Math.Max(0,Width-StatusLeft-10),Height);
+            TextRenderer.DrawText(e.Graphics,Text.Length>0?Text:status,Font,bounds,Text.Length>0?ForeColor:Color.FromArgb(71,85,105),
                 TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
 
@@ -119,7 +128,12 @@ namespace Ni9239
             {
                 if(!menu.Visible)continue;
                 var item=menu.GetItemAt(menu.PointToClient(screen));
-                if(Ready(item,now))ShowHint(item==menu.Items[0]?
+                if(item is ToolStripSeparator){ClearHint();return;}
+                if(!Ready(item,now))return;
+                Func<string> hint;
+                if(menuHints.TryGetValue(item,out hint))
+                    ShowHint(item.Enabled?hint():"当前任务运行中，请等待完成后再操作。");
+                else ShowHint(item==menu.Items[0]?
                     (item.Enabled?"返回上一次缩放或平移前的范围。":"暂无上一视图。缩放或平移后可返回。"):"恢复完整的横轴和纵轴范围。");
                 return;
             }
@@ -141,12 +155,6 @@ namespace Ni9239
                     if(hit.Type!=DataGridViewHitTestType.Cell && hit.Type!=DataGridViewHitTestType.ColumnHeader)break;
                     if(Ready(grid,now,hit.RowIndex,hit.ColumnIndex))ShowHint(grids[grid](row,column));
                     return;
-                }
-                // The time plot hosts its own zoom button above the drawing area.
-                if(child is SignalPlot)
-                {
-                    var overlay=child.GetChildAtPoint(local,GetChildAtPointSkip.Invisible);
-                    if(overlay!=null){child=overlay;continue;}
                 }
                 if(hints.ContainsKey(child))
                 {
@@ -172,7 +180,6 @@ namespace Ni9239
         {
             if(control==stop)return "当前没有运行中的任务。开始采样或分析后可停止。";
             if(control==save && activeMode==2)return "持续采样无法保存。请切换到单次采样后重新采集。";
-            if(control==reset && pendingReset>=0)return "正在停止任务并重置，请等待完成。";
             if(lastSession!=null && lastSession.ProcessingApplied &&
                 (control==coupling || control==filter || control==cutoff || control==highCutoff || control==notchQ ||
                  control==addFunction || control==editFunction || control==virtualSelector || control==virtualActive))
@@ -194,11 +201,10 @@ namespace Ni9239
             return "保存处理后的波形（"+format.Text+"）、分析结果和配置。";
         }
 
-        void ConfigureHelp(Button refresh,Button open,Button load)
+        void ConfigureHelp(Button open)
         {
             help.DisabledReason=DisabledHelp;
-            help.Bind(devices,()=>devices.SelectedIndex<0?"连接 NI 9239 并安装 NI-DAQmx 后，点击刷新设备。":"选择本次采样使用的 NI 9239。");
-            help.Bind(refresh,"重新查找已连接的 NI 9239 设备。");
+            help.Bind(devices,()=>devices.SelectedIndex<0?"连接 NI 9239 并安装 NI-DAQmx 后，点击“刷新”。":"选择本次采样使用的 NI 9239。当前设备 "+devices.Text);
             help.Bind(mode,()=> (activeMode==2?"持续采样按窗口循环，无法保存。":"单次采样结束后可保存。")+"切换模式会清除当前临时记录。");
             help.Bind(rate,"每个通道每秒采集的点数，实际采样率由设备确定。");
             help.Bind(seconds,()=>activeMode==2?"设置每轮采样窗口的时长，单位为秒。":"设置单次采样的总时长，单位为秒。");
@@ -215,10 +221,6 @@ namespace Ni9239
             help.Bind(stop,()=>analyzing?"取消当前自动分析。":continuous?"停止循环采样。":"请求停止当前任务。");
             help.Bind(save,SaveHelp);
             help.Bind(open,"打开已保存的记录，替换当前临时记录。");
-            help.Bind(load,"加载文件中的分析设置，应用到当前记录。");
-            help.Bind(reset,()=> (busy?"停止当前任务，":"")+"重置分析设置并关闭各项分析，保留采样设置。");
-            help.Bind(sessionLabel,()=>sessionLabel.Text);
-            help.Bind(captureStatus,()=>captureStatus.Text);
             help.Bind(addFunction,()=>virtualDefinitions.Count>=VirtualChannelProgram.MaximumFunctions?
                 "函数通道已达上限，请编辑现有函数。":"用采集通道或已开启的函数创建计算通道。");
             help.Bind(editFunction,()=>"编辑 "+virtualSelector.Text+" 的表达式和启用状态。");

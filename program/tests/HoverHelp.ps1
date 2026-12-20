@@ -37,29 +37,36 @@ try {
     ShowOffscreen $window
     $help=ReadField help
     CheckBindings $window
+    $menu=ReadField extraMenu
+    foreach($name in 'advice','loadSettings','reset'){
+        $item=ReadField $name
+        if(!$menu.Items.Contains($item) -or !(ReadField menuHints $help).ContainsKey($item) -or !$item.Enabled){throw "Missing menu action $name"}
+    }
     $stop=ReadField stop
     $save=ReadField save
     $bounds=$help.Bounds
-    if($stop.Enabled -or $bounds.Top -lt $save.Parent.Bottom){throw 'Unexpected layout'}
+    if($stop.Enabled -or $save.Parent -ne $help -or $save.Bottom -gt $help.Height -or $save.Right -gt (ReadField StatusLeft $help)){throw 'Unexpected layout'}
     HoverAt (Center $stop) 0 '^$'
     HoverAt (Center $stop) 499 '^$'
     HoverAt (Center $save) 500 '^$'
     HoverAt (Center $save) 999 '^$'
     HoverAt (Center $save) 1000 '仅保存'
     (ReadField mode).SelectedIndex=1
+    if((ReadField format).Visible -or !(ReadField start).Visible){throw 'Continuous toolbar'}
     HoverAt (Center $save) 1032 '持续采样无法保存'
     (ReadField mode).SelectedIndex=0
+    if(!(ReadField format).Visible -or (ReadField format).Text -ne 'csv'){throw 'Default CSV selector'}
     HoverAt (Center $stop) 1100 '^$'
     HoverAt (Center $stop) 1600 '没有运行'
     HoverAt (Center $help) 1601 '^$'
-    HoverAt (Center (ReadField rate).Parent.Controls[0]) 1700 '^$'
-    HoverAt (Center (ReadField rate).Parent.Controls[0]) 2200 '采集的点数'
+    HoverAt (Center (ReadField rate).Parent.Controls['rateLabel']) 1700 '^$'
+    HoverAt (Center (ReadField rate).Parent.Controls['rateLabel']) 2200 '采集的点数'
     $window.GetType().GetMethod('OnDeactivate',36).Invoke($window,@([EventArgs]::Empty))
     if($help.Text -or $bounds -ne $help.Bounds){throw 'Help did not clear or layout moved'}
     'PASS 500 ms delay, disabled controls, live updates, captions, deactivation and stable layout'
     (ReadField visible).Checked=$true
     $plot=ReadField timePlot
-    $zoom=$plot.Controls[0]
+    $zoom=(ReadField zoomButtons)[0]
     HoverAt (Center $zoom) 2210 '^$'
     HoverAt (Center $zoom) 2710 '单独放大'
     $zoom.PerformClick()
@@ -73,7 +80,7 @@ try {
     HoverAt (Center $plot) 3750 '^$'
     $combo.GetType().GetMethod('OnDropDownClosed',36).Invoke($combo,@([EventArgs]::Empty))
     if($plot.Bounds -ne $view){throw 'Plot shifted'}
-    'PASS plot overlay, chart help, drop-down suppression and stable chart size'
+    'PASS chart header, chart help, drop-down suppression and stable chart size'
     (ReadField visible).Checked=$false
     (ReadField stats).Checked=$true
     $grid=ReadField statistics
