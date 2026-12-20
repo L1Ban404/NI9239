@@ -58,6 +58,101 @@ class Regression
         }
         finally{Directory.Delete(dir,true);}
     }
+    static AnalysisEngine.CycleStatistics Cycle(double[] x,double rate)
+    {
+        var stats=new AnalysisEngine.CycleStatistics(x.Length,x.Min(),x.Max());
+        for(int i=0;i<x.Length;i++)stats.Observe(i,x[i]);
+        stats.SelectWindow(rate,CancellationToken.None);
+        if(stats.Cycles>0)for(int i=0;i<x.Length;i++)stats.Accumulate(i,x[i]);
+        return stats;
+    }
+
+    static void TestCycleExport()
+    {
+        string root=Path.Combine(Path.GetTempPath(),"ni-cycles-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var session=new SessionInfo{Directory=root,Source="hardware",Device="synthetic-test-fixture",
+                Rate=50000,RateRequested=50000,Format="bin",ProcessingApplied=true,
+                EnabledChannels=new[]{true,true,false,false}};
+            // 50 ms record inside a longer file, with a constant second channel.
+            using(var writer=new SessionWriter(session))
+            {
+                for(int start=0;start<3000;start+=1000)
+                {
+                    double[] data=new double[4000];
+                    for(int i=0;i<1000;i++)
+                    {
+                        int k=start+i;
+                        data[4*i]=k<250 || k>=2750 ? 1000 : 1.25+2*Math.Sin(2*Math.PI*53.27*k/session.Rate);
+                        data[4*i+1]=0.5;
+                    }
+                    writer.Write(new SampleBlock{Stride=4,Data=data,StartIndex=start,Count=1000,Rate=session.Rate});
+                }
+            }
+            var channel=new ChannelProcessingOptions{Channel=0,StatsEnabled=true};
+            var options=new AnalysisOptions{Kind="data",StartSeconds=.005,EndSeconds=.055,
+                ChannelSettings=new[]{channel,new ChannelProcessingOptions{Channel=1,StatsEnabled=true}}};
+            foreach(bool psd in new[]{false,true})
+            {
+                channel.PsdEnabled=psd;
+                string folder=Path.Combine(root,psd?"both":"stats");
+                var result=AnalysisEngine.Run(session,options,folder,CancellationToken.None);
+                var rows=(List<object>)((Dictionary<string,object>)result.Summary)["channels"];
+                var row=(Dictionary<string,object>)rows[0];
+                var dc=(Dictionary<string,object>)rows[1];
+                string[] lines=File.ReadAllLines(Path.Combine(folder,"statistics.csv"));
+                var header=lines[0].Split(',');
+                var values=lines[1].Split(',');
+                Check((long)row["cycleCount"]==2 && Math.Abs((double)row["frequencyHz"]-53.27)<1e-4 &&
+                    Math.Abs((double)row["meanV"]-1.25)<1e-5 &&
+                    (psd ? Math.Abs((double)row["peakFrequencyHz"]-60)<1e-5 : row["peakFrequencyHz"]==null) &&
+                    values[Array.IndexOf(header,"frequency_Hz")]==AnalysisEngine.Number((double)row["frequencyHz"]) &&
+                    values[Array.IndexOf(header,"cycle_rms")]==AnalysisEngine.Number((double)row["rmsV"]) &&
+                    dc["frequencyHz"]==null && dc["rmsV"]==null && lines[2].Split(',')[Array.IndexOf(header,"cycle_rms")]=="" &&
+                    File.Exists(Path.Combine(folder,"spectrum.csv"))==psd,"range, CSV, DC, PSD independence "+psd);
+            }
+        }
+        finally{Directory.Delete(root,true);}
+    }
+
+    static void TestCycles()
+    {
+        const int fs=50000,n=2500;
+        const double hz=53.27;
+        double df=0,dm=0,dr=0,da=0,noisy=0;
+        for(int k=0;k<32;k++)
+        {
+            double phase=k*Math.PI/16;
+            double[] x=Enumerable.Range(0,n).Select(i=>1.25+2*Math.Sin(2*Math.PI*hz*i/fs+phase)).ToArray();
+            var stats=Cycle(x,fs);
+            if(stats.Cycles!=2 || stats.Method!="sine_fit")throw new Exception("phase "+k+" "+stats.Reason+" "+stats.Cycles+" "+stats.Frequency+" "+stats.Method);
+            df=Math.Max(df,Math.Abs(stats.Frequency-hz));
+            dm=Math.Max(dm,Math.Abs(stats.Mean-1.25));
+            dr=Math.Max(dr,Math.Abs(stats.Rms-Math.Sqrt(1.25*1.25+2)));
+            da=Math.Max(da,Math.Abs((stats.Max-stats.Min)/2-2));
+            var random=new Random(k);
+            var trial=Cycle(x.Select(v=>v+0.04*(random.NextDouble()-0.5)).ToArray(),fs);
+            if(trial.Cycles!=2)throw new Exception("noisy "+trial.Reason);
+            noisy=Math.Max(noisy,Math.Abs(trial.Frequency-hz));
+        }
+        Check(df<1e-4 && dm<1e-5 && dr<1e-5 && da<2e-5,
+            "50 ms / 53.27 Hz, 32 phases, max errors Hz="+df+" mean="+dm+" RMS="+dr+" half-pp="+da);
+        Check(noisy<0.02,"uniform noise +/-0.02 max Hz error "+noisy);
+        var square=Cycle(Enumerable.Range(0,365).Select(i=>i%100<25?4.0:0.0).ToArray(),1000);
+        Check(square.Cycles==3 && Math.Abs(square.Frequency-10)<1e-10 && Math.Abs(square.Mean-1)<1e-10 &&
+            Math.Abs(square.Rms-2)<1e-10 && Math.Abs(square.Deviation-Math.Sqrt(3))<1e-10,"25% duty square, complete periods only");
+        var triangle=Cycle(Enumerable.Range(0,10500).Select(i=>Math.Abs((i%100)/50.0-1)).ToArray(),1000);
+        Check(triangle.Cycles==105 && Math.Abs(triangle.Frequency-10)<1e-9,"long triangle, regression");
+        var one=Cycle(Enumerable.Range(0,1000).Select(i=>Math.Cos(2*Math.PI*i/1000+0.2)).ToArray(),1000);
+        Check(one.Cycles==1 && Math.Abs(one.Frequency-1)<1e-6,"one complete sine period without repeated edges");
+        var partial=Cycle(Enumerable.Range(0,950).Select(i=>Math.Cos(2*Math.PI*i/1000+0.2)).ToArray(),1000);
+        Check(partial.Cycles==0 && Cycle(new double[512],fs).Cycles==0,"no cycle for partial sine or DC");
+        var noise=new Random(9);
+        Check(Cycle(Enumerable.Range(0,n).Select(i=>noise.NextDouble()).ToArray(),fs).Cycles==0,"reject aperiodic noise");
+    }
+
     static void Tones()
     {
         foreach(double f in new double[]{1,10,50,100,13.123456789})
@@ -188,6 +283,8 @@ class Regression
     }
     static void Run(string[] args)
     {
+        TestCycles();
+        TestCycleExport();
         Tones();
         var token=CancellationToken.None;
         var opt=new ChannelProcessingOptions{FrequencyMinimum=0,FrequencyMaximum=100};

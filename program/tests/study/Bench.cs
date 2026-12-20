@@ -54,7 +54,7 @@ class Bench {
             var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)r.Summary)["channels"])[0];
             if(o.Kind=="data"){
                 if((long)row["count"]!=n || r.Series.First(z=>z.Channel==3).Y.Max()!=2)throw new Exception("tail");
-                if(kind!="stats" && Math.Abs((double)row["frequencyHz"]-10)>.002)throw new Exception("peak");
+                if(kind!="stats" && Math.Abs((double)row["peakFrequencyHz"]-10)>.002)throw new Exception("peak");
                 Log(rep,kind,watch,kind=="stats"?n:Convert.ToInt64(row["spectralCoveredSamples"]));
             }else{
                 if(Math.Abs((double)row["peak"]-.01)>1e-5)throw new Exception(kind+" amplitude");

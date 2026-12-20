@@ -68,7 +68,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.5.3";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  2.6.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             FlowLayoutPanel deviceBar=Bar();deviceBar.Padding=new Padding(12,4,12,3);
             deviceBar.Controls.Add(new Label{Text="采集设备",AutoSize=true,Margin=new Padding(0,9,12,0),ForeColor=Color.FromArgb(71,85,105)});
@@ -176,8 +176,33 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void ConfigureStatistics()
         {
             statistics.ReadOnly=true;statistics.AllowUserToAddRows=false;statistics.AllowUserToDeleteRows=false;statistics.AllowUserToResizeRows=false;statistics.RowHeadersVisible=false;statistics.BackgroundColor=Color.White;statistics.BorderStyle=BorderStyle.None;statistics.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;statistics.SelectionMode=DataGridViewSelectionMode.FullRowSelect;
-            statistics.EnableHeadersVisualStyles=false;statistics.ColumnHeadersHeight=29;statistics.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;statistics.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(248,250,252);statistics.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(100,116,139);statistics.DefaultCellStyle.ForeColor=Color.FromArgb(51,65,85);statistics.DefaultCellStyle.SelectionBackColor=Color.FromArgb(235,242,255);statistics.DefaultCellStyle.SelectionForeColor=Color.FromArgb(30,64,175);statistics.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;statistics.GridColor=Color.FromArgb(237,241,246);statistics.RowTemplate.Height=26;statistics.DefaultCellStyle.Padding=new Padding(7,0,0,0);
-            foreach(string name in new[]{"通道 / 处理","样本数","均值","有效值 RMS","标准差","最小值","最大值","峰峰值","频率 / Hz","信号单位"})statistics.Columns.Add(name,name);for(int c=0;c<4;c++)statistics.Rows.Add("ai"+c,"0","—","—","—","—","—","—","—","无量纲");
+            statistics.EnableHeadersVisualStyles=false;statistics.ColumnHeadersHeight=29;statistics.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;statistics.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(248,250,252);statistics.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(100,116,139);statistics.DefaultCellStyle.ForeColor=Color.FromArgb(51,65,85);statistics.DefaultCellStyle.SelectionBackColor=Color.FromArgb(235,242,255);statistics.DefaultCellStyle.SelectionForeColor=Color.FromArgb(30,64,175);statistics.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;statistics.GridColor=Color.FromArgb(237,241,246);statistics.RowTemplate.Height=26;statistics.DefaultCellStyle.Padding=new Padding(3,0,2,0);
+            string[] titles={"通道 / 处理","周期数","频率 / Hz","均值","有效值","标准差","最小值","最大值","峰峰值","半峰峰值","单位"};
+            int[] widths={112,62,108,86,86,86,86,86,86,86,70};
+            for(int i=0;i<titles.Length;i++)
+            {
+                int col=statistics.Columns.Add(titles[i],titles[i]);
+                statistics.Columns[col].MinimumWidth=(int)Math.Ceiling(widths[i]*Font.Height/20.0);
+                statistics.Columns[col].FillWeight=widths[i];
+                statistics.Columns[col].SortMode=DataGridViewColumnSortMode.NotSortable;
+            }
+            statistics.CellFormatting+=delegate(object sender,DataGridViewCellFormattingEventArgs e)
+            {
+                if(e.ColumnIndex<2 || e.ColumnIndex>9 || !(e.Value is double))return;
+                int space=statistics.Columns[e.ColumnIndex].Width-e.CellStyle.Padding.Horizontal-6;
+                for(int digits=e.ColumnIndex==2?10:8;digits>=2;digits--)
+                {
+                    string text=((double)e.Value).ToString("G"+digits,Inv);
+                    if(digits>2 && TextRenderer.MeasureText(text,e.CellStyle.Font).Width>space)continue;
+                    e.Value=text;e.FormattingApplied=true;break;
+                }
+            };
+            statistics.Columns[1].ToolTipText="当前分析区间内用于统计的完整周期数";
+            statistics.Columns[2].ToolTipText="时域测频，独立于频谱频带。悬停查看方法或不可用原因。";
+            statistics.Columns[4].ToolTipText="整周期均方根（RMS），包含直流分量";
+            statistics.Columns[5].ToolTipText="整周期总体标准差（去除均值后的有效值）";
+            statistics.Columns[9].ToolTipText="（最大值 − 最小值）/ 2，含谐波时与基波幅值可能不同";
+            for(int c=0;c<4;c++)statistics.Rows.Add("ai"+c,"0","—","—","—","—","—","—","—","—","无量纲");
         }
         void BuildLock()
         {
@@ -233,7 +258,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void EnsureChannelModel()
         {
             int count=4+virtualDefinitions.Count;var settings=DefaultChannels(count);var locks=DefaultMeasurements(count);for(int c=0;c<Math.Min(count,channelSettings.Length);c++){settings[c]=channelSettings[c];locks[c]=lockSettings[c];}channelSettings=settings;lockSettings=locks;
-            if(statistics.Columns.Count>0){while(statistics.Rows.Count<count)statistics.Rows.Add(ChannelName(statistics.Rows.Count),"0","—","—","—","—","—","—");while(statistics.Rows.Count>count)statistics.Rows.RemoveAt(statistics.Rows.Count-1);if(statisticsPanel!=null)statisticsPanel.Height=Math.Min(240,60+count*26);}
+            if(statistics.Columns.Count>0){while(statistics.Rows.Count<count)statistics.Rows.Add(ChannelName(statistics.Rows.Count),"0","—","—","—","—","—","—","—","—","无量纲");while(statistics.Rows.Count>count)statistics.Rows.RemoveAt(statistics.Rows.Count-1);if(statisticsPanel!=null)statisticsPanel.Height=Math.Min(240,60+count*26);}
         }
         void RefreshFunctionFields()
         {
@@ -274,7 +299,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             if(suppress||busy)return;bool[] selected=new bool[4];bool any=false;for(int c=0;c<4;c++){selected[c]=acquisitionChecks[c].Checked;any|=selected[c];}if(!any){suppress=true;try{acquisitionChecks[changed].Checked=true;}finally{suppress=false;}captureStatus.Text="至少需要开启一个采集通道。";return;}
             try{VirtualChannelProgram.Validate(virtualDefinitions.ToArray(),selected);}catch(Exception e){suppress=true;acquisitionChecks[changed].Checked=captureMask[changed];suppress=false;captureStatus.Text=e.Message;return;}CommitEditor();SaveMeasurementEditor("lockin");ClearCurrent(true);SetCaptureMask(selected);PublishPlan();UpdateUi();captureStatus.Text="采集通道已更新；当前临时记录已清理。关闭通道不采集，也不可配置分析。";
         }
-        void UpdateInactiveRows(){for(int c=0;c<captureMask.Length;c++){DataGridViewRow row=statistics.Rows[c];bool active=captureMask[c]&&channelSettings[c].StatsEnabled;row.DefaultCellStyle.ForeColor=active?Color.FromArgb(51,65,85):Color.FromArgb(148,163,184);if(!active){row.Cells[0].Value=ChannelLabel(c)+(captureMask[c]?" / 未启用分析":" / 采集关闭");row.Cells[1].Value="—";for(int j=2;j<statistics.Columns.Count;j++)row.Cells[j].Value="—";row.ErrorText="";if(c==editorChannel&&!channelSettings[c].PsdEnabled)dataStatus.Text=!captureMask[c]?"该通道未参与采集。":lastSession!=null&&lastSession.ProcessingApplied?"该通道未启用数据分析；输入沿用已保存的处理数据。":"该通道未启用数据分析；对应的共用滤波旁路。";}}}
+        void UpdateInactiveRows(){for(int c=0;c<captureMask.Length;c++){DataGridViewRow row=statistics.Rows[c];bool active=captureMask[c]&&channelSettings[c].StatsEnabled;row.DefaultCellStyle.ForeColor=active?Color.FromArgb(51,65,85):Color.FromArgb(148,163,184);if(!active){row.Cells[0].Value=ChannelLabel(c)+(captureMask[c]?" / 未启用分析":" / 采集关闭");row.Cells[1].Value="—";foreach(DataGridViewCell cell in row.Cells){cell.ToolTipText="";if(cell.ColumnIndex>=2)cell.Value="—";}row.ErrorText="";if(c==editorChannel&&!channelSettings[c].PsdEnabled)dataStatus.Text=!captureMask[c]?"该通道未参与采集。":lastSession!=null&&lastSession.ProcessingApplied?"该通道未启用数据分析；输入沿用已保存的处理数据。":"该通道未启用数据分析；对应的共用滤波旁路。";}}}
         void LoadMeasurementEditor(string kind,int physical)
         {
             physical=FirstEnabled(physical);if(physical<0)return;bool previous=suppress;suppress=true;try{MeasurementChannelOptions setting=(lockSettings)[physical];if(kind=="lockin"){lockEditor=physical;SelectChannel(lockChannel,physical);referenceMode.SelectedIndex=Array.IndexOf(toneModes,setting.ReferenceMode=="external"?"external":setting.Method);if(referenceMode.SelectedIndex<0)referenceMode.SelectedIndex=0;FillChannelChoices(referenceChannel,setting.ReferenceChannel,physical);bool available=setting.ReferenceChannel>=0&&setting.ReferenceChannel<captureMask.Length&&captureMask[setting.ReferenceChannel]&&setting.ReferenceChannel!=physical;if(setting.ReferenceMode=="external"&&!available)referenceChannel.SelectedIndex=-1;else if(ChosenChannel(referenceChannel)>=0)setting.ReferenceChannel=ChosenChannel(referenceChannel);
@@ -380,7 +405,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void ClearResults()
         {
             foreach(AnalysisResult result in results.Values)DeleteResultFiles(result);results.Clear();measurementDirty.Clear();continuousResults.Clear();displayedData=lastLock=null;if(processedRoot.Length>0)workspace.DeleteOutputRoot(processedRoot);processedRoot=preparedSignature="";processedShort=null;lock(sync){generation++;pendingFrame=null;}
-            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})plot.SetCurves(new List<Curve>(),"","","等待采样 / 自动计算");foreach(DataGridViewRow row in statistics.Rows){row.Cells[0].Value=ChannelName(row.Index);row.Cells[1].Value="0";for(int i=2;i<statistics.Columns.Count;i++)row.Cells[i].Value="—";row.ErrorText="";}UpdateInactiveRows();dataStatus.Text="启用通道处理后统计 · 尚无结果";ToneMessage("等待测量");
+            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})plot.SetCurves(new List<Curve>(),"","","等待采样 / 自动计算");foreach(DataGridViewRow row in statistics.Rows){row.Cells[0].Value=ChannelName(row.Index);row.Cells[1].Value="0";foreach(DataGridViewCell cell in row.Cells){cell.ToolTipText="";if(cell.ColumnIndex>=2)cell.Value="—";}row.ErrorText="";}UpdateInactiveRows();dataStatus.Text="启用通道处理后统计 · 尚无结果";ToneMessage("等待测量");
         }
         void ClearCurrent(bool replace){analysisPending=saveAfterAnalysis=false;configurationRevision++;automaticError="";ClearResults();if(replace){ExperimentWorkspace old=workspace;workspace=new ExperimentWorkspace();old.Dispose();}lastSession=currentShort=null;capturedConfiguration=null;savedDirectory="";dirty=false;lock(sync){snapshot=null;completed=displayedCycle=0;}}
         void DeleteResultFiles(AnalysisResult result){if(result==null||result.OutputFiles==null)return;var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);foreach(string file in result.OutputFiles)if(!String.IsNullOrWhiteSpace(file))directories.Add(Path.GetDirectoryName(Path.GetFullPath(file)));foreach(string directory in directories)workspace.DeleteOutputRoot(directory);}
@@ -453,14 +478,32 @@ internal sealed class EditorCommitFilter : IMessageFilter
             });
         }
 
+        void RenderCycleRow(DataGridViewRow display,Dictionary<string,object> row)
+        {
+            string[] keys={"cycleCount","frequencyHz","meanV","rmsV","cycleStdDev","minV","maxV","peakToPeakV","halfPeakToPeak"};
+            string reason=Value(row,"frequencyReason");
+            if(Value(row,"frequencyMethod")=="sine_fit")reason="短记录正弦拟合";
+            else if(Value(row,"frequencyMethod")=="edge_regression")reason="同向边沿插值与周期回归";
+            for(int i=0;i<keys.Length;i++)
+            {
+                var cell=display.Cells[i+1];
+                object v;
+                bool available=row.TryGetValue(keys[i],out v) && v!=null;
+                cell.Value=available?v:"—";
+                cell.ToolTipText=available?Value(row,keys[i])+"  ·  "+reason:reason;
+            }
+            display.Cells[10].Value=ChannelMetadata.UnitText(ResultUnit(row,Convert.ToInt32(row["channel"],Inv)));
+            display.ErrorText="";
+        }
+
         void RenderData(AnalysisResult result,bool preserve)
         {
             displayedData=result;var time=new List<Curve>();var spectrum=new List<Curve>();var units=new HashSet<string>();foreach(AnalysisSeries series in result.Series){int c=series.Channel;if(c<0||c>=captureMask.Length||!captureMask[c]||!channelSettings[c].HasAnalysis)continue;string unit=String.IsNullOrWhiteSpace(series.Unit)?"1":series.Unit;units.Add(unit);string name=DisplayChannelName(series.Alias,c)+" / "+ChannelMetadata.UnitText(unit);if(series.Domain=="frequency"&&channelSettings[c].PsdEnabled){int skip=logX.Checked&&series.X.Length>0&&series.X[0]==0?1:0;spectrum.Add(new Curve(name,logX.Checked?series.X.Skip(skip).Select(Math.Log10).ToArray():series.X,linearY.Checked?series.Y.Skip(skip).Select(y=>Math.Pow(10,y/10)).ToArray():skip==0?series.Y:series.Y.Skip(skip).ToArray(),ChannelColor(c)));}else if(series.Domain=="time"&&channelSettings[c].TimeEnabled)time.Add(new Curve(name,series.X,series.Y,ChannelColor(c)));}
             string shared=units.Count==1?new List<string>(units)[0]:"U（各通道见图例）";
             timePlot.SetCurves(time,"时间 / s","信号 / "+ChannelMetadata.UnitText(shared),"时域 · 各通道处理后"+(activeMode==2?" · 第 "+displayedCycle+" 轮":""),preserve);
             double low=channelSettings[editorChannel].FrequencyMinimum,high=channelSettings[editorChannel].FrequencyMaximum;frequencyPlot.LogFrequency=logX.Checked;frequencyPlot.SetXRange(logX.Checked?Math.Log10(low>0?low:Math.Min(high/10,1e-6)):low,logX.Checked?Math.Log10(high):high);frequencyPlot.SetCurves(spectrum,logX.Checked?"频率 / Hz（对数）":"频率 / Hz",linearY.Checked?"功率谱密度 / "+shared+"²/Hz":units.Count<=1?"功率谱密度 / dB("+(shared=="1"?"1":shared+"²")+"/Hz)":"功率谱密度 / dB(U²/Hz)","频域 · 各通道处理后",preserve);
-            var summary=AsDictionary(result.Summary);object error;if(summary.TryGetValue("error",out error)){foreach(DataGridViewRow row in statistics.Rows){row.Cells[1].Value="0";for(int j=2;j<statistics.Columns.Count;j++)row.Cells[j].Value="—";row.ErrorText="";}dataStatus.Text="当前窗口分析失败："+Convert.ToString(error,Inv);return;}
-            object channels;if(summary.TryGetValue("channels",out channels))foreach(object item in (System.Collections.IEnumerable)channels){var row=AsDictionary(item);int c=Convert.ToInt32(row["channel"],Inv);if(c<0||c>=captureMask.Length||c>=statistics.Rows.Count||!captureMask[c])continue;statistics.Rows[c].Cells[0].Value=ResultChannelName(row,c)+" / "+FilterName(Value(row,"filter"));string[] keys={"count","meanV","rmsV","sampleStdDevV","minV","maxV","peakToPeakV","frequencyHz"};for(int j=0;j<keys.Length;j++)statistics.Rows[c].Cells[j+1].Value=Value(row,keys[j]);statistics.Rows[c].Cells[9].Value=ChannelMetadata.UnitText(ResultUnit(row,c));object valid;if(row.TryGetValue("valid",out valid)&&!Convert.ToBoolean(valid,Inv)){for(int j=1;j<9;j++)statistics.Rows[c].Cells[j].Value="—";statistics.Rows[c].ErrorText=Value(row,"error");}else statistics.Rows[c].ErrorText="";statistics.Rows[c].Cells[8].ToolTipText=row.ContainsKey("frequencyReason")?Value(row,"frequencyReason"):"目标频段 PSD 峰值点频率";if(c==editorChannel)ShowBandInfo(row,c);}UpdateInactiveRows();
+            var summary=AsDictionary(result.Summary);object error;if(summary.TryGetValue("error",out error)){foreach(DataGridViewRow row in statistics.Rows){row.Cells[1].Value="0";foreach(DataGridViewCell cell in row.Cells){cell.ToolTipText="";if(cell.ColumnIndex>=2)cell.Value="—";}row.ErrorText="";}dataStatus.Text="当前窗口分析失败："+Convert.ToString(error,Inv);return;}
+            object channels;if(summary.TryGetValue("channels",out channels))foreach(object item in (System.Collections.IEnumerable)channels){var row=AsDictionary(item);int c=Convert.ToInt32(row["channel"],Inv);if(c<0||c>=captureMask.Length||c>=statistics.Rows.Count||!captureMask[c])continue;statistics.Rows[c].Cells[0].Value=ResultChannelName(row,c)+" / "+FilterName(Value(row,"filter"));RenderCycleRow(statistics.Rows[c],row);if(c==editorChannel)ShowBandInfo(row,c);}UpdateInactiveRows();
         }
         string ResultChannelName(Dictionary<string,object> row,int c){object value;return row.TryGetValue("alias",out value)&&!String.IsNullOrWhiteSpace(Convert.ToString(value,Inv))?DisplayChannelName(Convert.ToString(value,Inv),c):ChannelLabel(c);}
         string ResultUnit(Dictionary<string,object> row,int c){object value;return row.TryGetValue("unit",out value)&&!String.IsNullOrWhiteSpace(Convert.ToString(value,Inv))?Convert.ToString(value,Inv):ChannelMetadata.Unit(channelSettings,c);}

@@ -159,12 +159,13 @@ namespace Ni9239
             if(!enabled.Any(x=>x))return new AnalysisResult{Kind="data",Summary=BaseSummary(session,first,count)};
             string processedFile = Path.Combine(directory, "processed.csv");
             bool readTime=options.StoreTimeSeriesCsv || settings.Any(x=>x.TimeEnabled||x.StatsEnabled);
-            // Retain only requested PSD inputs when waveform/statistics already
+            // Retain only statistics and requested PSD inputs when waveform/statistics already
             // read them. Bound scratch across channels; long records stream.
             var cached=new double[channelCount][];
-            int requested=spectra.Count(x=>x);
+            var needed=Enumerable.Range(0,channelCount).Where(c=>spectra[c] || (enabled[c] && settings[c].StatsEnabled)).ToArray();
+            int requested=needed.Length;
             if(readTime && requested>0 && count<=Math.Min(32L<<20,BandSpectrum.Budget/16)/(8*requested))
-                for(int c=0;c<channelCount;c++)if(spectra[c])cached[c]=new double[count];
+                foreach(int c in needed)cached[c]=new double[count];
             long processed = readTime?0:count;
             if(readTime)
             using (StreamWriter writer = options.StoreTimeSeriesCsv ? Csv(processedFile) : null)
@@ -194,13 +195,14 @@ namespace Ni9239
             }
             if (processed != count) throw new InvalidDataException("处理的样本数量与所选时段不符。");
 
+            var cycles=MeasureCycles(session,first,last,statistics,cached,cancel);
             var result = new AnalysisResult { Kind = "data" };
             var rows = new List<object>();
             string statisticsFile = Path.Combine(directory, "statistics.csv"), spectrumFile = Path.Combine(directory, "spectrum.csv");
             using (StreamWriter statsWriter = settings.Any(x=>x.StatsEnabled && captured[x.Channel]) ? Csv(statisticsFile):null)
             using (StreamWriter spectrumWriter = spectra.Any(x=>x) ? Csv(spectrumFile):null)
             {
-                if(statsWriter!=null) statsWriter.WriteLine("channel,count,mean_V,rms_V,sample_stddev_V,min_V,max_V,peak_to_peak_V,filter,fft_size,resolution_Hz,segments,enabled,valid,frequency_Hz,frequency_valid,frequency_reason,frequency_status,frequency_min_Hz,frequency_max_Hz,alias,unit");
+                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_half_peak_to_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz");
                 if(spectrumWriter!=null) spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int c = 0; c < channelCount; c++)
                 {
@@ -236,6 +238,15 @@ namespace Ni9239
                     }
                     if(spectra[c]) result.Series.Add(WriteBand(session,channel,first,last,spectrumWriter,metric,options.MaxPlotPoints,true,cancel,cached[c]));
 
+                    metric["psdPeakValid"]=metric["frequencyValid"];
+                    metric["psdPeakReason"]=metric["frequencyReason"];
+                    metric["psdPeakStatus"]=metric["frequencyStatus"];
+                    if(cycles[c]!=null)cycles[c].Report(metric);
+                    else if(enabled[c])
+                    {
+                        metric["frequencyHz"]=null;metric["frequencyValid"]=false;
+                        metric["frequencyStatus"]="statistics_disabled";metric["frequencyReason"]="未开启统计。";
+                    }
                     Dictionary<string, object> row = new Dictionary<string, object>(metric);
                     row["enabled"] = enabled[c]; row["valid"] = enabled[c] && (accumulator.Count>0 || timePlots[c]!=null || spectra[c]);
                     row["frequencyMinimumHz"] = channel.FrequencyMinimum; row["frequencyMaximumHz"] = channel.FrequencyMaximum;
@@ -251,11 +262,16 @@ namespace Ni9239
                     }
                     rows.Add(row);
                     if(!channel.StatsEnabled) continue;
-                    statsWriter.Write(SessionIO.ChannelLabel(session, c) + "," + accumulator.Count.ToString(Inv));
-                    statsWriter.Write("," + Number(accumulator.Mean) + "," + Number(accumulator.Rms) + "," + Number(accumulator.StdDev) + "," + Number(accumulator.Min) + "," + Number(accumulator.Max) + "," + Number(accumulator.Max - accumulator.Min));
-                    statsWriter.Write("," + channel.Filter + "," + Convert.ToString(metric["fftSize"],Inv) + "," + Convert.ToString(metric["resolutionHz"],Inv) + "," + Convert.ToString(row["segments"], Inv) + ",1,1");
-                    statsWriter.WriteLine("," + (row["frequencyHz"] == null ? "" : Number(Convert.ToDouble(row["frequencyHz"], Inv))) + "," + (Convert.ToBoolean(row["frequencyValid"], Inv) ? "1" : "0") +
-                        "," + DataCsvText(Convert.ToString(row["frequencyReason"], Inv)) + "," + Convert.ToString(row["frequencyStatus"], Inv) + "," + Number(channel.FrequencyMinimum) + "," + Number(channel.FrequencyMaximum) + "," + DataCsvText(alias) + "," + DataCsvText(unit));
+                    row["statisticsValid"]=row["frequencyValid"];
+                    Func<string,string> field=key=>row[key]==null?"":Number(Convert.ToDouble(row[key],Inv));
+                    statsWriter.WriteLine(string.Join(",",new[]{
+                        SessionIO.ChannelLabel(session,c),count.ToString(Inv),cycles[c].Cycles.ToString(Inv),
+                        field("frequencyHz"),field("meanV"),field("rmsV"),field("cycleStdDev"),
+                        field("minV"),field("maxV"),field("peakToPeakV"),field("halfPeakToPeak"),
+                        DataCsvText(unit),DataCsvText(alias),cycles[c].Cycles>0?"1":"0",cycles[c].Method,
+                        DataCsvText(cycles[c].Reason),field("cycleStartOffsetSamples"),field("cycleEndOffsetSamples"),
+                        channel.Filter,field("fftSize"),field("resolutionHz"),field("segments"),field("peakFrequencyHz"),
+                        Number(channel.FrequencyMinimum),Number(channel.FrequencyMaximum)}));
                 }
             }
             var summary = BaseSummary(session, first, count);
@@ -263,8 +279,9 @@ namespace Ni9239
             summary["processingOrder"] = "shared complete-window coupling and per-channel filter once -> interval selection -> enabled time waveform/statistics/PSD";
             summary["filterPolicy"] = "reads shared processed samples; no second filtering; full-window filter state continuous across blocks; startup transient included when selected";
             summary["spectrumPolicy"] = "Full-record zoom CZT or Welch PSD after channel filtering; periodic Hann; configurable overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
-            summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv and statistics use all selected samples/bins";
-            summary["frequencyPolicy"] = TargetBandFrequencyPolicy;
+            summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv use the full selection; statistics use complete periods only";
+            summary["frequencyPolicy"] = "frequencyHz: same-slope crossing regression with optional short sinusoid fit. peakFrequencyHz: independent in-band PSD maximum.";
+            summary["statisticsPolicy"] = "Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
             summary["timeSeriesCsvExported"] = options.StoreTimeSeriesCsv;
             summary["enablePolicy"] = "disabled data-analysis channels produce no plots/statistics/spectrum CSV; their shared filter is bypassed";
             result.Summary = summary; result.OutputFiles = new[]{options.StoreTimeSeriesCsv?processedFile:null,settings.Any(x=>x.StatsEnabled && captured[x.Channel])?statisticsFile:null,spectra.Any(x=>x)?spectrumFile:null}.Where(x=>x!=null).ToArray();

@@ -283,7 +283,7 @@ namespace Ni9239
                 zoom.Padding=Padding.Empty;zoom.MinimumSize=Size.Empty;zoom.AutoSize=false;zoom.Size=new Size(66,28);zoom.Anchor=AnchorStyles.Right|AnchorStyles.Top;
                 pane.Padding=new Padding(0,30,0,0);pane.BackColor=Color.White;pane.Controls.Add(zoom);zoom.Location=new Point(pane.ClientSize.Width-72,1);zoom.BringToFront();
                 zoom.Tag="zoom";
-                if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","精密单频测量","数学统计"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
+                if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","精密单频测量","数学统计 · 整周期"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
             }
             canvas.Controls.Add(stack); canvas.Resize+=delegate{SizeStack();};workbench.Controls.Add(canvas);workbench.Controls.Add(rail);
         }
