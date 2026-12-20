@@ -25,7 +25,7 @@ namespace Ni9239
             if (channelCount < 4 || channelCount > 4 + VirtualChannelProgram.MaximumFunctions) throw new ArgumentException("通道处理配置的数量无效。");
             string fallback = SessionIO.NormalizeCoupling(options == null ? "dc" : options.Coupling);
             var settings = new ChannelProcessingOptions[channelCount];
-            for (int c = 0; c < channelCount; c++) settings[c] = new ChannelProcessingOptions { Channel = c, Coupling = fallback, Alias = ChannelMetadata.Identity(c), Unit = "1" };
+            for (int c = 0; c < channelCount; c++) settings[c] = new ChannelProcessingOptions { Channel = c, Coupling = fallback, Alias = ChannelMetadata.Identity(c), Unit = "V" };
             if (options == null) return settings;
             if (options.ChannelSettings == null)
             {
@@ -79,6 +79,17 @@ namespace Ni9239
             Array.Copy(physical, active, 4); Array.Copy(source.ChannelNames, names, 4);
             for (int i = 0; i < definitions.Length; i++) { names[4 + i] = definitions[i].Name; active[4 + i] = definitions[i].Enabled; }
             ChannelProcessingOptions[] settings = Channels(options, stride);
+            var profile=options.Calibration;
+            double rate=source.Rate;
+            double[] gains=null;
+            if(profile!=null)
+            {
+                profile.Validate();
+                if(!profile.Matches(source))throw new ArgumentException("校准配置与当前设备不匹配，请重新校准。");
+                rate*=profile.RateFactor;
+                gains=new double[4];
+                for(int c=0;c<4;c++)gains[c]=profile.Inputs[c]==null?1:profile.Inputs[c].Gain;
+            }
             var filters = new FilterChain[stride]; bool needsMeans = false;
             for (int c = 0; c < stride; c++) if (active[c])
             {
@@ -86,14 +97,14 @@ namespace Ni9239
                 filters[c] = new FilterChain(new AnalysisOptions {
                     Filter = setting.Enabled ? setting.Filter : "none", Cutoff = setting.Cutoff,
                     HighCutoff = setting.HighCutoff, NotchQ = setting.NotchQ
-                }, source.Rate);
+                }, rate);
             }
             cancel.ThrowIfCancellationRequested();
-            double[] offsets = needsMeans ? CompleteMeans(source, program, active, settings, cancel) : new double[stride];
+            double[] offsets = needsMeans ? CompleteMeans(source, program, active, settings, gains, cancel) : new double[stride];
             var processed = new SessionInfo {
                 Mode = source.Mode, Source = source.Source, Format = "bin", Device = source.Device,
                 Product = source.Product, Serial = source.Serial, StartedUtc = source.StartedUtc,
-                Rate = source.Rate, RateRequested = source.RateRequested, FirstSampleIndex = source.FirstSampleIndex,
+                Rate = rate, RateRequested = source.RateRequested, FirstSampleIndex = source.FirstSampleIndex,
                 SegmentBytes = source.SegmentBytes, ChannelNames = names, VirtualChannels = definitions,
                 EnabledChannels = active, Recovered = source.Recovered, Warnings = (string[])(source.Warnings ?? new string[0]).Clone(),
                 Directory = SessionIO.NewDirectory(outputRoot, "processed"), SourceDirectory = "",
@@ -101,8 +112,8 @@ namespace Ni9239
                 InputClippedSamples = new long[stride],
                 ProcessingConfiguration = Json().Serialize(new {
                     SchemaVersion = 2, Coupling = SessionIO.NormalizeCoupling(options.Coupling), VirtualChannels = definitions,
-                    ChannelSettings = settings, DcOffsetsV = offsets,
-                    Policy = "arithmetic functions use measured physical and earlier function samples; then independent full-window channel mean removal and one causal filter; disabled analysis filters bypassed; every consumer and saved sample uses this processed stream",
+                    ChannelSettings = settings, DcOffsetsV = offsets, Calibration=profile, DeviceRateHz=source.Rate,
+                    Policy = "optional software gain and common rate correction, then arithmetic functions use corrected physical and earlier function samples; then independent full-window channel mean removal and one causal filter; disabled analysis filters bypassed; every consumer and saved sample uses this processed stream",
                     StatePolicy = "filter state continuous across blocks and segments; reset only at full window start; interval selection after preprocessing",
                     SavedDataPolicy = "processed samples only; measured input is temporary disk staging, never a separate formal export"
                 })
@@ -128,8 +139,8 @@ namespace Ni9239
                     for (int i = 0; i < block.Count; i++)
                     {
                         if ((i & 255) == 0) cancel.ThrowIfCancellationRequested();
-                        EvaluateFrame(block, i, program, frame);
-                        for (int c = 0; c < 4; c++) clipped[c] = physical[c] && Math.Abs(frame[c]) >= 10;
+                        EvaluateFrame(block, i, program, frame, gains);
+                        for (int c = 0; c < 4; c++) clipped[c] = physical[c] && Math.Abs(block.Data[i*block.Stride+c]) >= 10;
                         program.PropagateClipping(clipped);
                         for (int c = 0; c < stride; c++) if (active[c])
                         {
@@ -139,7 +150,7 @@ namespace Ni9239
                             values[stride * i + c] = value;
                         }
                     }
-                    writer.Write(new SampleBlock { StartIndex = block.StartIndex, Count = block.Count, Stride = stride, Rate = source.Rate, Data = values });
+                    writer.Write(new SampleBlock { StartIndex = block.StartIndex, Count = block.Count, Stride = stride, Rate = rate, Data = values });
                     expected = checked(expected + block.Count);
                 }
                 if (processed.SampleCount != source.SampleCount) throw new InvalidDataException("处理后样本数与采集记录不一致。");
@@ -161,15 +172,16 @@ namespace Ni9239
             }
         }
 
-        private static void EvaluateFrame(SampleBlock block, int scan, VirtualChannelProgram program, double[] values)
+        private static void EvaluateFrame(SampleBlock block, int scan, VirtualChannelProgram program, double[] values, double[] gains)
         {
             Array.Copy(block.Data, scan * block.Stride, values, 0, 4);
             for (int c = 0; c < 4; c++) if (!AnalysisEngine.Finite(values[c])) throw new InvalidDataException("采集数据包含非有限电压。");
+            if(gains!=null)for(int c=0;c<4;c++)values[c]*=gains[c];
             try { program.Evaluate(values); }
             catch (InvalidDataException error) { throw new InvalidDataException("样本 " + (block.StartIndex + scan).ToString(CultureInfo.InvariantCulture) + "：" + error.Message, error); }
         }
 
-        private static double[] CompleteMeans(SessionInfo source, VirtualChannelProgram program, bool[] active, ChannelProcessingOptions[] settings, CancellationToken cancel)
+        private static double[] CompleteMeans(SessionInfo source, VirtualChannelProgram program, bool[] active, ChannelProcessingOptions[] settings, double[] gains, CancellationToken cancel)
         {
             int stride = program.ChannelCount;
             var sums = new double[stride]; var compensation = new double[stride]; var frame = new double[stride];
@@ -180,7 +192,7 @@ namespace Ni9239
                 for (int i = 0; i < block.Count; i++)
                 {
                     if ((i & 255) == 0) cancel.ThrowIfCancellationRequested();
-                    EvaluateFrame(block, i, program, frame);
+                    EvaluateFrame(block, i, program, frame, gains);
                     for (int c = 0; c < stride; c++) if (active[c] && settings[c].Coupling == "ac")
                     {
                         double add = frame[c] - compensation[c], total = sums[c] + add;

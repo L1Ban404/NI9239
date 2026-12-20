@@ -48,12 +48,15 @@ class Regression
             if(row.ContainsKey("error"))throw new Exception(row["error"].ToString());
             if(result.Series.Count!=4)throw new Exception("series");
             if(!File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().StartsWith("summary,"))throw new Exception("summary row");
-            if(File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Any(line=>line.Split(',').Length!=31))
+            if(File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Any(line=>line.Split(',').Length!=33))
                 throw new Exception("CSV column count");
             var exported=File.ReadLines(result.OutputFiles.First(x=>x.EndsWith("lockin.csv"))).Skip(1).First().Split(',');
             if(row["rmsStandardUncertainty"]==null ? exported[29]!="" || exported[30]!="" :
                 exported[29]!=AnalysisEngine.Number((double)row["rmsStandardUncertainty"]) ||
                 exported[30]!=AnalysisEngine.Number((double)row["rmsRelativeUncertaintyPct"]))throw new Exception("uncertainty export");
+            if(row["peak"]!=null && (exported[31]!=AnalysisEngine.Number((double)row["peak"]) ||
+                Math.Abs(result.Series[0].Y.Last()-(double)row["peak"])>1e-9))
+                throw new Exception("Peak plot or CSV scale");
             return row;
         }
         finally{Directory.Delete(dir,true);}
@@ -337,8 +340,65 @@ class Regression
             Check(Math.Abs((double)r["peak"]-.01)<1e-6,"90M samples "+timer.Elapsed+" peak working set "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64);
         }
     }
+    static void TestSineCalibration()
+    {
+        string dir=Path.Combine(Path.GetTempPath(),"ni-reference-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var token=CancellationToken.None;
+            var raw=new SessionInfo{Directory=dir,Source="hardware",Device="fixture",Serial="A10000FE",Format="bin",Rate=5000,RateRequested=5000};
+            var x=new double[50000];
+            for(int i=0;i<x.Length/4;i++)
+            {
+                x[i*4]=.1+.98*Math.Cos(2*Math.PI*100.02*i/5000+.12);
+                x[i*4+1]=.25;
+                x[i*4+2]=10;
+                x[i*4+3]=i%100<50?1:-1;
+            }
+            using(var writer=new SessionWriter(raw))
+                writer.Write(new SampleBlock{Stride=4,Data=x,Count=x.Length/4,Rate=5000});
+            var r=AnalysisEngine.CalibrateSine(raw,0,.03,2.23,100,1,raw.Rate,token);
+            Check(Math.Abs(r.MeasuredHz-100.02)<1e-6 && Math.Abs(r.MeasuredPeakV-.98)<1e-8,
+                "sine calibration ignores bias, measured "+r.MeasuredHz+" Hz, "+r.MeasuredPeakV+" V");
+            var cal=new CalibrationProfile{DeviceKey=CalibrationProfile.Key(raw)}.With(0,r);
+            Check(cal.With(0,null)==null && !cal.Matches(new SessionInfo{Serial="different"}),"clear and device isolation");
+            foreach(int c in new[]{0,1,2,3})
+            {
+                try{AnalysisEngine.CalibrateSine(raw,c,0,0,50,1,5000,token);throw new Exception("invalid reference accepted");}
+                catch(ArgumentException){}
+            }
+            Check(true,"reject wrong frequency, DC, clipping and square wave");
+            var options=new AnalysisOptions{Kind="data",Calibration=cal,
+                VirtualChannels=new[]{new VirtualChannelDefinition{Name="f1",Enabled=true,Expression="ai0 + ai1"}},
+                ChannelSettings=new[]{new ChannelProcessingOptions{Channel=0,StatsEnabled=true}}};
+            var processed=SignalProcessing.Prepare(raw,options,Path.Combine(dir,"prepared"),token);
+            var block=SessionIO.Read(processed,token).First();
+            Check(Math.Abs(processed.Rate-5000/1.0002)<.00001 && Math.Abs(block.Data[0]-x[0]/.98)<1e-8 &&
+                block.Data[1]==.25 && Math.Abs(block.Data[4]-block.Data[0]-.25)<1e-12 &&
+                ChannelMetadata.Unit(processed,4)=="V" && ChannelMetadata.Unit(processed,0)=="V" &&
+                ChannelMetadata.NormalizeUnit("1")=="1","common rate, isolated gain, virtual inputs and V defaults");
+            var data=AnalysisEngine.Run(processed,options,Path.Combine(dir,"data"),token);
+            var row=(Dictionary<string,object>)((List<object>)((Dictionary<string,object>)data.Summary)["channels"])[0];
+            Check(Math.Abs((double)row["frequencyHz"]-100)<.0001 && Math.Abs((double)row["acEquivalentPeak"]-1)<.00002,
+                "corrected "+row["frequencyHz"]+" Hz and "+row["acEquivalentPeak"]+" V");
+            foreach(string format in new[]{"csv","bin"})
+            {
+                string folder=Path.Combine(dir,format);
+                ExperimentSave.Save(processed,format,folder,new Dictionary<string,AnalysisOptions>{{"data",options}},null,null,null,token,null);
+                var saved=SessionIO.Load(folder);
+                var profile=SignalProcessing.AppliedOptions(saved).Calibration;
+                profile.Validate();
+                var reopened=SignalProcessing.Prepare(saved,options,folder,token);
+                Check(Math.Abs(profile.RateFactor-cal.RateFactor)<1e-12 && Math.Abs(reopened.Rate-processed.Rate)<1e-8 &&
+                    Math.Abs(SessionIO.Read(reopened,token).First().Data[0]-block.Data[0])<1e-10,"calibration saved and applied once "+format);
+            }
+        }
+        finally{Directory.Delete(dir,true);}
+    }
     static void Run(string[] args)
     {
+        TestSineCalibration();
         TestCycles();
         TestCycleExport();
         Tones();
@@ -443,6 +503,10 @@ class Regression
         Check(Directory.GetDirectories(folder).Length==0&&File.Exists(Path.Combine(folder,"lockin.csv")),"flat save");
         var rows=File.ReadAllLines(Path.Combine(folder,"lockin.csv"));
         Check(rows.Count(line=>line.Contains(",summary,"))==3 && rows.Any(line=>line.Contains("测量无效")) && rows.Any(line=>line.Contains(",segment,")),"combined channel and invalid export");
+        var combined=File.ReadAllLines(Path.Combine(folder,"statistics.csv"));
+        Check(combined.Length==4 && combined[0].Contains("tone_frequency_Hz,tone_phase_deg,tone_equivalent_peak") &&
+            !combined[0].Contains("interval_ac_rms") && !combined[0].Contains("cycle_stddev") &&
+            combined.All(line=>line.Split(',').Length==combined[0].Split(',').Length),"statistics and tone-only export");
         var loaded=SessionIO.Load(folder);
         Check(SessionIO.Read(loaded,token).Sum(b=>(long)b.Count)==source.SampleCount,"reopen BIN");
         try{ExperimentSave.Save(source,"csv",folder,null,null,outputs,null,token,null,p=>false);throw new Exception("overwrite");}catch(OperationCanceledException){}

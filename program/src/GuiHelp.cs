@@ -16,16 +16,10 @@ namespace Ni9239
         readonly Dictionary<Control,Func<string>> hints=new Dictionary<Control,Func<string>>();
         readonly Dictionary<DataGridView,Func<int,int,string>> grids=new Dictionary<DataGridView,Func<int,int,string>>();
         readonly List<ContextMenuStrip> menus=new List<ContextMenuStrip>();
-        readonly Dictionary<ToolStripItem,Func<string>> menuHints=new Dictionary<ToolStripItem,Func<string>>();
         internal Func<Control,string> DisabledReason;
         internal int StatusLeft=10;
         string status="";
         internal void SetStatus(string value){if(status!=value){status=value;Invalidate();}}
-        internal void BindMenu(ContextMenuStrip menu,ToolStripItem item,Func<string> hint)
-        {
-            if(!menus.Contains(menu))menus.Add(menu);
-            menuHints[item]=hint;
-        }
         ComboBox openList;
         object target;
         int row,column;
@@ -128,12 +122,7 @@ namespace Ni9239
             {
                 if(!menu.Visible)continue;
                 var item=menu.GetItemAt(menu.PointToClient(screen));
-                if(item is ToolStripSeparator){ClearHint();return;}
-                if(!Ready(item,now))return;
-                Func<string> hint;
-                if(menuHints.TryGetValue(item,out hint))
-                    ShowHint(item.Enabled?hint():"当前任务运行中，请等待完成后再操作。");
-                else ShowHint(item==menu.Items[0]?
+                if(Ready(item,now))ShowHint(item==menu.Items[0]?
                     (item.Enabled?"返回上一次缩放或平移前的范围。":"暂无上一视图。缩放或平移后可返回。"):"恢复完整的横轴和纵轴范围。");
                 return;
             }
@@ -206,7 +195,7 @@ namespace Ni9239
             help.DisabledReason=DisabledHelp;
             help.Bind(devices,()=>devices.SelectedIndex<0?"连接 NI 9239 并安装 NI-DAQmx 后，点击“刷新”。":"选择本次采样使用的 NI 9239。当前设备 "+devices.Text);
             help.Bind(mode,()=> (activeMode==2?"持续采样按窗口循环，无法保存。":"单次采样结束后可保存。")+"切换模式会清除当前临时记录。");
-            help.Bind(rate,"每个通道每秒采集的点数，实际采样率由设备确定。");
+            help.Bind(rate,"每个通道每秒采集的点数，实际采样率由设备确定。Ctrl+J 查看采样建议。");
             help.Bind(seconds,()=>activeMode==2?"设置每轮采样窗口的时长，单位为秒。":"设置单次采样的总时长，单位为秒。");
             help.Bind(format,()=>format.SelectedIndex==0?"波形保存为 CSV，可用表格软件打开。":"波形保存为二进制文件，适合大数据量。");
             foreach(CheckBox check in acquisitionChecks)
@@ -220,7 +209,7 @@ namespace Ni9239
                 (activeMode==2?"开始循环采样，直到手动停止。":"按设定时长采集一次。")+"新采样会清除当前临时记录。");
             help.Bind(stop,()=>analyzing?"取消当前自动分析。":continuous?"停止循环采样。":"请求停止当前任务。");
             help.Bind(save,SaveHelp);
-            help.Bind(open,"打开已保存的记录，替换当前临时记录。");
+            help.Bind(open,"打开已保存的记录，替换当前临时记录。Ctrl+L 加载配置，Ctrl+Shift+R 重置分析。");
             help.Bind(addFunction,()=>virtualDefinitions.Count>=VirtualChannelProgram.MaximumFunctions?
                 "函数通道已达上限，请编辑现有函数。":"用采集通道或已开启的函数创建计算通道。");
             help.Bind(editFunction,()=>"编辑 "+virtualSelector.Text+" 的表达式和启用状态。");
@@ -252,7 +241,7 @@ namespace Ni9239
             help.Bind(referenceChannel,"选择另一路清晰、同频的正弦信号作为相位参考。");
             help.Bind(frequency,()=>searchRange.Visible?"设置搜索中心频率。搜索范围为目标频率加减搜索半宽。":"设置待测信号的目标频率，单位为 Hz。");
             help.Bind(searchRange,()=>"当前搜索半宽 "+searchRange.Text+"，以目标频率为中心向两侧搜索。");
-            help.Bind(lockQuantity,()=>new[]{"查看累计测量的幅值是否趋于稳定。","比较各段的信号幅值。","查看频率随时间的变化。","查看相位随时间的变化。"}[Math.Max(0,lockQuantity.SelectedIndex)]);
+            help.Bind(lockQuantity,()=>new[]{"查看累计测量的等效峰值是否趋于稳定。","比较各段的交流等效峰值。","查看频率随时间的变化。","查看相位随时间的变化。"}[Math.Max(0,lockQuantity.SelectedIndex)]);
             help.BindPlot(timePlot);help.BindPlot(frequencyPlot);help.BindPlot(lockPlot);
             help.BindGrid(statistics,StatisticsHelp);
             help.BindGrid(toneTable,ToneHelp);
@@ -285,7 +274,8 @@ namespace Ni9239
                         dataStatus.Text.StartsWith("当前窗口分析失败")?dataStatus.Text:"尚无结果，请采样或打开记录。";
                 return label+" · "+reason;
             }
-            string suffix=c==2?" Hz":c>=3 && c<=9?" "+cells[10].Value:"";
+            string suffix=c==2||c==5?" Hz":c==12?" °":c>=3 && c<=9 || c==13?" "+cells[10].Value:"";
+            if(IsToneColumn(c) && !String.IsNullOrEmpty(reason))description=reason;
             if(c==2 && !String.IsNullOrWhiteSpace(reason) && reason!="—")description=reason;
             if(c==1 && value=="0" && !String.IsNullOrWhiteSpace(reason))description=reason;
             return label+" "+value+suffix+" · "+description;
@@ -294,16 +284,15 @@ namespace Ni9239
         static readonly Dictionary<string,string> toneHints=new Dictionary<string,string>
         {
             {"测量状态","采样或打开记录后，自动计算已启用通道。"},
-            {"有效值 RMS","目标频率分量的均方根。"},
+            {"交流等效峰值","目标频率分量的均方根乘 √2。"},
             {"拟合频率","从记录中估计的信号频率。"},
             {"候选频率","搜索得到的频率，尚未确认检出。"},
             {"目标频率","设置的测量频率。"},
-            {"相位","相对于测量参考的相位角。"},
+            {"相位","内部参考以分析区间起点的余弦为零相位，外部参考以参考通道为准。"},
             {"测量模式","当前结果使用的单频测量方法。"},
-            {"峰值","单频正弦分量的峰值。"},
-            {"相对不确定度","标准不确定度占有效值的百分比。"},
-            {"噪声模型误差","按噪声模型估计的有效值误差。"},
-            {"噪声","估计的噪声有效值。"},
+            {"相对不确定度","标准不确定度占等效峰值的百分比。"},
+            {"噪声模型误差","按噪声模型估计的等效峰值误差。"},
+            {"噪声等效峰值","估计噪声有效值的 √2 倍。"},
             {"频偏","估计频率减去目标频率。"},
             {"相对频偏","频偏与目标频率之比，以百万分比表示。"},
             {"交叉验证","比较不同数据段的测量结果。"},

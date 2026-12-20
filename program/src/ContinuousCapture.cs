@@ -130,7 +130,7 @@ namespace Ni9239
         private static bool NeedsPreparation(List<AnalysisOptions> plan)
         {
             AnalysisOptions data=plan[0];
-            return plan.Exists(Requested) || data.Coupling=="ac"
+            return data.Calibration!=null || plan.Exists(Requested) || data.Coupling=="ac"
                 || (data.ChannelSettings!=null && Array.Exists(data.ChannelSettings,c=>c!=null && (c.Enabled || c.Coupling=="ac")))
                 || (data.VirtualChannels!=null && Array.Exists(data.VirtualChannels,v=>v!=null && v.Enabled));
         }
@@ -230,7 +230,7 @@ namespace Ni9239
                 FftSize = source.FftSize, StartSeconds = source.StartSeconds, EndSeconds = source.EndSeconds,
                 SearchFraction = source.SearchFraction, MaxPlotPoints = source.MaxPlotPoints,
                 MaxAnalysisSeconds = source.MaxAnalysisSeconds, StoreTimeSeriesCsv = source.StoreTimeSeriesCsv,
-                ChannelSettings = CopyChannels(source.ChannelSettings),
+                Calibration=source.Calibration, ChannelSettings = CopyChannels(source.ChannelSettings),
                 MeasurementChannels = CopyMeasurements(source.MeasurementChannels),
                 VirtualChannels = VirtualChannelProgram.CopyDefinitions(source.VirtualChannels)
             };
@@ -244,6 +244,7 @@ namespace Ni9239
             {
                 ChannelProcessingOptions item = source[i];
                 if (item != null) copy[i] = new ChannelProcessingOptions {
+                    AutoFft=item.AutoFft, AutoSpacing=item.AutoSpacing, AutoOverlap=item.AutoOverlap, ExplicitBand=item.ExplicitBand,
                     Channel = item.Channel, Enabled = item.Enabled, TimeEnabled = item.TimeEnabled, StatsEnabled = item.StatsEnabled, PsdEnabled = item.PsdEnabled, TargetHz = item.TargetHz, Overlap = item.Overlap, SpectrumMode = item.SpectrumMode, Alias = item.Alias, Unit = item.Unit, Coupling = item.Coupling, Filter = item.Filter,
                     Cutoff = item.Cutoff, HighCutoff = item.HighCutoff, NotchQ = item.NotchQ, FftSize = item.FftSize,
                     FrequencyMinimum = item.FrequencyMinimum, FrequencyMaximum = item.FrequencyMaximum
@@ -261,6 +262,9 @@ namespace Ni9239
                 MeasurementChannelOptions item = source[i];
                 if (item != null) copy[i] = new MeasurementChannelOptions {
                     Channel = item.Channel, Enabled = item.Enabled, ReferenceMode = item.ReferenceMode, DisplayMode = item.DisplayMode,
+                    Method=item.Method,SearchHz=item.SearchHz,SearchPpm=item.SearchPpm,SearchUnit=item.SearchUnit,
+                    SegmentSeconds=item.SegmentSeconds,TrackingSeconds=item.TrackingSeconds,Diagnose=item.Diagnose,
+                    ManualTrackingSeconds=item.ManualTrackingSeconds,ManualSegmentSeconds=item.ManualSegmentSeconds,ExplicitFrequency=item.ExplicitFrequency,
                     ReferenceChannel = item.ReferenceChannel, Frequency = item.Frequency,
                     ReferencePhaseDegrees = item.ReferencePhaseDegrees, Tau = item.Tau,
                     StartSeconds = item.StartSeconds, EndSeconds = item.EndSeconds, SearchFraction = item.SearchFraction

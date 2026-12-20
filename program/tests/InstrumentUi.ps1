@@ -2,6 +2,7 @@
 # Windows PowerShell -STA. No mouse movement, recording hardware or real input files required.
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Web.Extensions
 $assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path $Exe))
 function ReadField($name,$owner=$window) {
     $owner.GetType().GetField($name,36).GetValue($owner)
@@ -48,6 +49,29 @@ try{
     }
     $writer=$assembly.GetType('Ni9239.SessionWriter').GetConstructors(36)[0].Invoke(@($s))
     try{$writer.GetType().GetMethod('Write',36).Invoke($writer,@($b))}finally{$writer.Dispose()}
+    if(!$Baseline){
+        $profile=[Ni9239.CalibrationProfile]::new()
+        $profile.DeviceKey=[Ni9239.CalibrationProfile]::Key($s)
+        $editor=$assembly.GetType('Ni9239.CalibrationEditor').GetConstructors(36)[0].Invoke(@($s,$profile,0,[double]0,[double]0))
+        try{
+            $editor.StartPosition='Manual'
+            $editor.Location=[Drawing.Point]::new(-9000,-9000)
+            $editor.ShowInTaskbar=$false
+            $editor.Show()
+            (ReadField hz $editor).Text='50.01'
+            (ReadField peak $editor).Text='1.1'
+            (ReadField fit $editor).PerformClick()
+            for($n=0;$n -lt 200 -and !(ReadField fit $editor).Enabled;$n++){
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 20
+            }
+            if(!(ReadField apply $editor).Enabled){throw (ReadField result $editor).Text}
+            (ReadField apply $editor).PerformClick()
+            $profile=ReadField Result $editor
+            if([Math]::Abs($profile.Inputs[0].Gain-1.1) -gt .000001 -or [Math]::Abs($profile.RateFactor-1.0002) -gt .000001){throw 'Calibration preview'}
+            'PASS calibration preview and apply'
+        }finally{$editor.Close();$editor.Dispose()}
+    }
     foreach($scale in 1,1.25,1.5){
         $window=$assembly.CreateInstance('Ni9239.MainWindow')
         try{
@@ -67,6 +91,13 @@ try{
                 if($callArgs[0] -ne 0 -or $callArgs[1] -ne 0){throw 'Advice without a target'}
             }
             $stats=ReadField statistics
+            if(!$Baseline -and $scale -eq 1){
+                (ReadField lockVisible).Checked=$true
+                if(!$stats.Visible -or !$stats.Rows[0].Visible -or $stats.Columns[2].Visible -or !$stats.Columns[13].Visible){
+                    throw 'Single-tone analysis should create its own stats row'
+                }
+                (ReadField lockVisible).Checked=$false
+            }
             foreach($ch in 0,1,2,3){
                 (ReadField channel).SelectedIndex=$ch
                 (ReadField stats).Checked=$true
@@ -114,6 +145,11 @@ try{
                 }
                 if($stats.Rows[1].Cells[11].Value -ne '区间' -or $stats.Rows[0].Cells[11].Value -ne '整周期' -or
                    $stats.Rows[1].Cells[4].Value -ne 2 -or $stats.Rows[1].Cells[2].Value -ne '—'){throw 'Interval display'}
+                if($stats.Rows[0].Cells[10].Value -ne 'V' -or !$stats.Columns[13].Visible -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[13].Value-1) -gt .000001 -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[12].Value+90) -gt .001 -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[5].Value-50) -gt .000001 -or
+                   $stats.Rows[1].Cells[13].Value -ne '—'){throw 'Single-frequency statistics'}
                 if($stats.DisplayedRowCount($false) -lt 4){throw "Only $($stats.DisplayedRowCount($false)) statistics rows"}
                 if($stats.GetCellDisplayRectangle(10,0,$true).Width -le 0){throw 'Unit outside viewport'}
             }
@@ -198,6 +234,25 @@ try{
             $auto[(ReadField fftSize)].Checked=$false
             if((ReadField fftSize).Value -ne 512){throw 'Channel switch lost last manual FFT size'}
             WaitAnalysis
+            if($scale -eq 1){
+                (ReadField stats).Checked=$false
+                WaitAnalysis
+                if(!$stats.Rows[0].Visible -or $stats.Rows[0].Cells[3].Value -ne '—' -or
+                   $stats.Rows[0].Cells[5].FormattedValue -notmatch '定' -or !$stats.Columns[13].Visible){throw 'Fixed tone-only stats'}
+                (ReadField lockVisible).Checked=$false
+                WaitAnalysis
+                if($stats.Columns[13].Visible -or $stats.Columns[5].Visible -or $stats.Columns[12].Visible){throw 'Stale tone columns'}
+                (ReadField stats).Checked=$true
+                $configuration=$window.GetType().GetMethod('Configurations',36).Invoke($window,@())
+                $configuration['data'].Calibration=$profile
+                $serializer=[System.Web.Script.Serialization.JavaScriptSerializer]::new()
+                $config=$serializer.Serialize(@{analyses=$configuration})
+                $window.GetType().GetMethod('ApplyAnalysisConfig',36).Invoke($window,@($config))
+                WaitAnalysis
+                if([Math]::Abs([double]$stats.Rows[0].Cells[2].Value-50.01) -gt .0001 -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Stale calibration result'}
+                'PASS tone-only rows, fixed target, hidden columns, calibration reanalysis'
+            }
             "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
         }finally{$window.Close();$window.Dispose()}
     }

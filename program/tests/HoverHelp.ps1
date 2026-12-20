@@ -37,11 +37,7 @@ try {
     ShowOffscreen $window
     $help=ReadField help
     CheckBindings $window
-    $menu=ReadField extraMenu
-    foreach($name in 'advice','loadSettings','reset'){
-        $item=ReadField $name
-        if(!$menu.Items.Contains($item) -or !(ReadField menuHints $help).ContainsKey($item) -or !$item.Enabled){throw "Missing menu action $name"}
-    }
+    if(!(ReadField calibrate).Visible -or $help.Controls.Text -match '更多'){throw 'Calibration button'}
     $stop=ReadField stop
     $save=ReadField save
     $bounds=$help.Bounds
@@ -89,14 +85,14 @@ try {
     HoverAt (CellPoint $grid 4 -1) 4300 '^$'
     HoverAt (CellPoint $grid 4 -1) 4800 '包含直流'
     HoverAt (CellPoint $grid 4 0) 4900 '^$'
-    HoverAt (CellPoint $grid 5 0) 5300 '^$'
-    HoverAt (CellPoint $grid 5 0) 5799 '^$'
-    HoverAt (CellPoint $grid 5 0) 5800 '尚无结果'
-    $grid.Rows[0].Cells[5].Value=[Math]::Sqrt(2)
+    HoverAt (CellPoint $grid 9 0) 5300 '^$'
+    HoverAt (CellPoint $grid 9 0) 5799 '^$'
+    HoverAt (CellPoint $grid 9 0) 5800 '尚无结果'
+    $grid.Rows[0].Cells[9].Value=[Math]::Sqrt(2)
     $grid.Rows[0].Cells[10].Value='mV'
     if($panelBounds -ne (ReadField statisticsPanel).Bounds){throw 'Statistics layout moved'}
     $help.Font=[Drawing.Font]::new($window.Font.FontFamily,14)
-    HoverAt (CellPoint $grid 5 0) 5900 '1\.4142135623730951 mV.*去除均值'
+    HoverAt (CellPoint $grid 9 0) 5900 '1\.4142135623730951 mV.*去均值'
     $fixed=(ReadField statisticsPanel).Bounds
     HoverAt (Center $help) 6000 '^$'
     if($help.Height -lt $help.Font.Height -or $fixed -ne (ReadField statisticsPanel).Bounds){throw 'Large font layout'}
@@ -111,7 +107,7 @@ try {
     $metric['method']='fixed'
     $metric['unit']='mV'
     $metric['quality']='待确认'
-    $metric['rms']=[Math]::Sqrt(2)
+    $metric['peak']=[Math]::Sqrt(2)
     $metric['warning']='有效段数不足。' + ('请延长采样时间。'*10)
     $result.Summary=[Collections.Generic.Dictionary[string,object]]::new()
     $result.Summary['channels']=@($metric)

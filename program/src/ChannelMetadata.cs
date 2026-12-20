@@ -7,13 +7,13 @@ namespace Ni9239
     public sealed class ChannelDescriptor
     {
         public int Channel;
-        public string Alias = "", Unit = "1";
+        public string Alias = "", Unit = "V";
     }
 
     // Labels describe the existing numbers; this layer never changes sample values.
     public static class ChannelMetadata
     {
-        public const string NumericBasis = "configured channel unit; descriptive metadata only, no numeric scale or calibration conversion";
+        public const string NumericBasis = "unit labels are descriptive only. Software calibration, when present, is applied in the shared preprocessing step";
         public const string LegacyVoltageFieldPolicy = "existing V/Vrms/Vpeak field and CSV names are compatibility identifiers; interpret their numeric values in each channel's unit, with the stated RMS or peak convention; unit 1 is dimensionless";
 
         public static string Identity(int channel)
@@ -22,7 +22,7 @@ namespace Ni9239
         { return ValidateText(String.IsNullOrWhiteSpace(alias) ? Identity(channel) : alias.Trim(), 128, "通道别名"); }
         public static string NormalizeUnit(string unit)
         {
-            string value = String.IsNullOrWhiteSpace(unit) ? "1" : unit.Trim();
+            string value = String.IsNullOrWhiteSpace(unit) ? "V" : unit.Trim();
             if (value == "无量纲" || value == "无单位" || String.Equals(value, "dimensionless", StringComparison.OrdinalIgnoreCase)) value = "1";
             return ValidateText(value, 64, "通道单位");
         }
@@ -59,7 +59,7 @@ namespace Ni9239
         public static ChannelDescriptor[] Normalize(SessionInfo session)
         {
             int count = SessionIO.ChannelCount(session); var result = new ChannelDescriptor[count];
-            for (int c = 0; c < count; c++) result[c] = new ChannelDescriptor { Channel = c, Alias = Identity(c), Unit = "1" };
+            for (int c = 0; c < count; c++) result[c] = new ChannelDescriptor { Channel = c, Alias = Identity(c), Unit = "V" };
             var seen = new bool[count];
             if (session.ChannelDescriptions != null) foreach (ChannelDescriptor item in session.ChannelDescriptions)
             {
@@ -91,7 +91,7 @@ namespace Ni9239
         {
             if (source == null || destination == null) throw new ArgumentNullException("source/destination");
             ChannelDescriptor[] originals = Snapshot(source); int count = SessionIO.ChannelCount(destination); var result = new ChannelDescriptor[count];
-            for (int c = 0; c < count; c++) result[c] = c < originals.Length ? new ChannelDescriptor { Channel = c, Alias = originals[c].Alias, Unit = originals[c].Unit } : new ChannelDescriptor { Channel = c, Alias = Identity(c), Unit = "1" };
+            for (int c = 0; c < count; c++) result[c] = c < originals.Length ? new ChannelDescriptor { Channel = c, Alias = originals[c].Alias, Unit = originals[c].Unit } : new ChannelDescriptor { Channel = c, Alias = Identity(c), Unit = "V" };
             destination.ChannelDescriptions = result;
         }
         public static void Tag(IDictionary<string, object> values, SessionInfo session, int channel)

@@ -212,7 +212,7 @@ namespace Ni9239
                         {
                             Actual(segmentTime,row,"segmentSeconds","s");Actual(tracking,row,"trackingSeconds","s");
                         }
-                        toneValue.Text=error?"测量无效":ChannelName(c)+"  "+BriefNumber(row,"rms")+(ResultUnit(row,c)=="1"?"":" "+ResultUnit(row,c))+"  "+Value(row,"quality").Replace("检出（估计）","估计");
+                        toneValue.Text=error?"测量无效":ChannelName(c)+"  "+BriefNumber(row,"peak")+(ResultUnit(row,c)=="1"?"":" "+ResultUnit(row,c))+"  "+Value(row,"quality").Replace("检出（估计）","估计");
                     }
                     string state=error?"测量无效":Value(row,"quality");
                     bool detected=state=="检出（估计）";
@@ -236,16 +236,16 @@ namespace Ni9239
                         var metric=AddResult(label,v=="—"?v:v+" "+suffix);
                         if(v!="—")metric.Cells[1].Tag=(FullValue(row[key])+" "+suffix).TrimEnd();
                     };
-                    add("有效值 RMS","rms",unit);
+                    add("交流等效峰值","peak",unit);
                     var primary=toneTable.Rows[toneTable.Rows.Count-1].Cells[1];
                     primary.Style.Font=resultBold;
                     primary.Style.ForeColor=Color.FromArgb(29,78,190);
                     object estimate;
-                    string u=row.TryGetValue("rmsStandardUncertainty",out estimate)&&estimate!=null?
+                    string u=row.TryGetValue("peakStandardUncertainty",out estimate)&&estimate!=null?
                         Convert.ToDouble(estimate,Inv).ToString("G2",Inv):"—";
                     var uncertainty=AddResult("标准不确定度",u=="—"?u:"± "+u+" "+unit);
-                    string hint=u=="—"?"需要至少六个有效噪声估计段和正的有效值。":
-                        "有效值的随机标准不确定度（k=1），不含仪器校准、时钟偏差及选错峰的影响。";
+                    string hint=u=="—"?"需要至少六个有效噪声估计段和正的等效峰值。":
+                        "交流等效峰值的随机标准不确定度（k=1），不含仪器校准、时钟偏差及选错峰的影响。";
                     if(!detected)hint+=" 当前结果仅供参考。";
                     uncertainty.Tag=hint;
                     if(u!="—")uncertainty.Cells[1].Tag="± "+FullValue(estimate)+" "+unit;
@@ -263,10 +263,9 @@ namespace Ni9239
                     }
                     int m=Array.IndexOf(toneModes,mode);
                     if(m>=0)AddResult("测量模式",toneLabels[m]);
-                    add("峰值","peak",unit);
                     add("相对不确定度","rmsRelativeUncertaintyPct","%");
-                    add("噪声模型误差","errorRms",unit);
-                    add("噪声","noiseRms",unit);
+                    add("噪声模型误差","peakModelError",unit);
+                    add("噪声等效峰值","noiseEquivalentPeak",unit);
                     if(hasFit){add("目标频率","nominalFrequencyHz","Hz");add("频偏","offsetHz","Hz");}
                     if(mode=="search"||mode=="power")
                     {
@@ -313,7 +312,7 @@ namespace Ni9239
             frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);frequencyArea.Controls.Add(refine);
             var lockArea=new Panel();
             lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);lockArea.Controls.Add(toneValue);
-            help.Bind(toneValue,()=>toneValue.Text.Replace("  估计","  检出（估计）")+" · 选中通道的单频有效值，点击小图查看测量状态。");
+            help.Bind(toneValue,()=>toneValue.Text.Replace("  估计","  检出（估计）")+" · 选中通道的单频交流等效峰值，点击小图查看测量状态。");
             foreach(var info in new[]{toneValue,dataStatus})
             {
                 info.AutoSize=false;info.TextAlign=ContentAlignment.MiddleLeft;
@@ -366,8 +365,24 @@ namespace Ni9239
         }
         void SetColumns()
         {
-            foreach(int col in new[]{1,6,7,8})statistics.Columns[col].Visible=detailedStats;
+            bool regular=channelSettings.Any(c=>captureMask[c.Channel] && c.StatsEnabled);
+            bool tone=lockSettings.Any(m=>captureMask[m.Channel] && m.Enabled);
+            foreach(int col in new[]{1,6,7,8})statistics.Columns[col].Visible=regular && detailedStats;
+            foreach(int col in new[]{2,3,4,9,11})statistics.Columns[col].Visible=regular;
+            foreach(int col in toneColumns)statistics.Columns[col].Visible=tone;
             moreColumns.Text=detailedStats?"精简指标":"展开指标";
+        }
+        void FitStatistics(int available)
+        {
+            var columns=statistics.Columns.Cast<DataGridViewColumn>().Where(c=>c.Visible).OrderBy(c=>c.DisplayIndex).ToArray();
+            int weight=columns.Sum(c=>c.MinimumWidth);
+            int room=Math.Max(weight,available-2);
+            foreach(var col in columns)
+            {
+                int width=(int)Math.Round((double)room*col.MinimumWidth/weight);
+                if(col.Width!=width)col.Width=width;
+                room-=width;weight-=col.MinimumWidth;
+            }
         }
         void Promote(int index)
         {
@@ -387,8 +402,11 @@ namespace Ni9239
                 int bar=Font.Height+10,buttonWidth=Font.Height*3;
                 bool table=(mask&8)!=0 && (expanded<0||expanded==3);
                 int rows=statistics.Rows.GetRowCount(DataGridViewElementStates.Visible);
+                bool regular=statistics.Columns[2].Visible;
+                if(table)FitStatistics(w-(rows>4?SystemInformation.VerticalScrollBarWidth:0));
                 int tableHeight=bar+statistics.ColumnHeadersHeight+Math.Min(4,rows)*statistics.RowTemplate.Height+3;
-                if(detailedStats)tableHeight+=SystemInformation.HorizontalScrollBarHeight;
+                if((detailedStats && regular) || statistics.Columns.Cast<DataGridViewColumn>().Where(c=>c.Visible).Sum(c=>c.MinimumWidth)>w-2)
+                    tableHeight+=SystemInformation.HorizontalScrollBarHeight;
                 int count=expanded<0?order.Count:expanded==3?0:1;
                 if(count==0)tableHeight=h;
                 else tableHeight=Math.Min(tableHeight,Math.Max(bar*3,h*2/5));
@@ -422,7 +440,7 @@ namespace Ni9239
                     {
                         var action=i==1?refine:i==2?detailButton:moreColumns;
                         action.SetBounds(zoom.Left-bar*3-4,2,bar*3,bar-4);
-                        action.Visible=!mini;
+                        action.Visible=!mini && (i!=3 || regular);
                         if(!mini)end=action.Left-5;
                     }
                     if(i==2)
@@ -456,18 +474,24 @@ namespace Ni9239
             resolution.Enabled=edit&&welch;
             overlap.Enabled=edit&&(welch||points);
             fftSize.Enabled=edit&&points;
+            SetColumns();
             foreach(DataGridViewRow row in statistics.Rows)
             {
                 int channelIndex=row.Index;
-                bool shown=channelIndex<captureMask.Length && captureMask[channelIndex] && channelSettings[channelIndex].StatsEnabled;
-                if(shown)row.Cells[0].Style.ForeColor=ChannelColor(channelIndex);
+                bool shown=channelIndex<captureMask.Length && captureMask[channelIndex]&&(channelSettings[channelIndex].StatsEnabled || lockSettings[channelIndex].Enabled);
+                if(shown)
+                {
+                    row.Cells[0].Style.ForeColor=ChannelColor(channelIndex);
+                    row.Cells[0].Value=ChannelLabel(channelIndex);
+                    row.Cells[10].Value=ChannelMetadata.UnitText(ChannelMetadata.Unit(channelSettings,channelIndex));
+                }
                 if(row.Visible==shown)continue;
                 if(!shown && statistics.CurrentRow==row)statistics.CurrentCell=null;
                 row.Visible=shown;
             }
             int next=0;
             for(int i=0;i<channelSettings.Length;i++)if(i<captureMask.Length&&captureMask[i]){
-                var c=channelSettings[i];next|=(c.TimeEnabled?1:0)|(c.PsdEnabled?2:0)|(lockSettings[i].Enabled?4:0)|(c.StatsEnabled?8:0);
+                var c=channelSettings[i];next|=(c.TimeEnabled?1:0)|(c.PsdEnabled?2:0)|(lockSettings[i].Enabled?4:0)|(c.StatsEnabled||lockSettings[i].Enabled?8:0);
             }
             if(expanded>=0 && (next&(1<<expanded))==0)expanded=-1;
             order.RemoveAll(i=>(next&(1<<i))==0);

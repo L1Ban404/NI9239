@@ -453,7 +453,7 @@ namespace Ni9239
             return Math.Max(modelError,u);
         }
 
-        const string ToneHeader="row,method,start_s,end_s,effective_s,target_Hz,fit_Hz,rms,peak,phase_deg,raw_power,noise_power,net_power,error_rms,cumulative_rms,status,warning,stability,unit,alias,half_width_Hz,half_width_ppm,offset_ppm,training_Hz,cross_validation,phase_error_deg,phase_coherence,local_noise_psd,local_noise_rms,rms_standard_uncertainty,rms_relative_uncertainty_pct";
+        const string ToneHeader="row,method,start_s,end_s,effective_s,target_Hz,fit_Hz,rms,peak,phase_deg,raw_power,noise_power,net_power,error_rms,cumulative_rms,status,warning,stability,unit,alias,half_width_Hz,half_width_ppm,offset_ppm,training_Hz,cross_validation,phase_error_deg,phase_coherence,local_noise_psd,local_noise_rms,rms_standard_uncertainty,rms_relative_uncertainty_pct,cumulative_peak,peak_standard_uncertainty";
         static string Cell(double value){return Finite(value)?Number(value):"";}
         static object Optional(double value){return Finite(value)?(object)value:null;}
         static AnalysisResult MeasureTone(SessionInfo s,MeasurementChannelOptions o,AnalysisOptions single,
@@ -537,6 +537,9 @@ namespace Ni9239
             summary["netPower"]=Optional(net);summary["noisePower"]=Optional(noise);
             summary["noiseRms"]=Optional(Math.Sqrt(noise));summary["errorRms"]=Optional(err);
             summary["rmsStandardUncertainty"]=Optional(uncertainty);
+            summary["peakStandardUncertainty"]=Optional(Math.Sqrt(2)*uncertainty);
+            summary["peakModelError"]=Optional(Math.Sqrt(2)*err);
+            summary["noiseEquivalentPeak"]=Optional(Math.Sqrt(2*noise));
             summary["rmsRelativeUncertaintyPct"]=Optional(relative);
             summary["effectiveSeconds"]=n/s.Rate;summary["stability"]=stability;
             summary["validRows"]=groups;summary["invalidRows"]=points.Count-groups;
@@ -559,7 +562,7 @@ namespace Ni9239
             var result=new AnalysisResult{Kind="lockin",Summary=summary};
             string file=Path.Combine(directory,"lockin.csv");
             result.OutputFiles=new[]{file};
-            string[] names={"累计有效值","分段有效值","频偏","相位"};
+            string[] names={"累计交流等效峰值","分段交流等效峰值","频偏","相位"};
             string[] keys={"convergence","segment","drift","phase"};
             var series=Enumerable.Range(0,4).Select(i=>new AnalysisSeries{Name=names[i],Quantity=keys[i],
                 X=new double[points.Count],Y=new double[points.Count]}).ToArray();
@@ -575,7 +578,7 @@ namespace Ni9239
                     Cell(raw),Cell(noise),Cell(net),Cell(err),Cell(rms),quality,warning,stability})+suffix+
                     (searching?","+string.Join(",",new[]{Cell(o.HalfWidthHz()),Cell(o.HalfWidthHz()*1e6/o.Frequency),
                         Cell(offset*1e6/o.Frequency),Cell(search.TrainHz),search.Validation,Cell(search.PhaseError),
-                        Cell(search.Coherence),Cell(incoherent?search.PowerPsd:search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9))+","+Cell(uncertainty)+","+Cell(relative));
+                        Cell(search.Coherence),Cell(incoherent?search.PowerPsd:search.LocalNoise*duration),Cell(Math.Sqrt(search.LocalNoise))}):new string(',',9))+","+Cell(uncertainty)+","+Cell(relative)+","+Cell(Math.Sqrt(2)*rms)+","+Cell(Math.Sqrt(2)*uncertainty));
                 foreach(var gap in acc.Gaps)
                 {
                     var cells=new string[ToneHeader.Split(',').Length];
@@ -601,9 +604,9 @@ namespace Ni9239
                     double begin=i==0?0:points[i-1].End;
                     writer.WriteLine(string.Join(",",new[]{"segment",mode,Number(start+begin),Number(start+p.End),Number(p.N/s.Rate),
                         Number(o.Frequency),Cell(p.Hz),Cell(Math.Sqrt(power)),Cell(Math.Sqrt(2*power)),Cell(angle),
-                        Cell(power),Cell(p.Noise),Cell(power-p.Noise),"",Cell(p.Cumulative),valid?"有效段":"无效段",p.Reason,""})+suffix+new string(',',11));
+                        Cell(power),Cell(p.Noise),Cell(power-p.Noise),"",Cell(p.Cumulative),valid?"有效段":"无效段",p.Reason,""})+suffix+new string(',',12)+Cell(Math.Sqrt(2)*p.Cumulative)+",");
                     for(int j=0;j<4;j++)series[j].X[i]=start+(j==0?p.End:p.Time);
-                    series[0].Y[i]=p.Cumulative;series[1].Y[i]=Math.Sqrt(power);
+                    series[0].Y[i]=Math.Sqrt(2)*p.Cumulative;series[1].Y[i]=Math.Sqrt(2*power);
                     series[2].Y[i]=p.Hz-o.Frequency;series[3].Y[i]=angle;
                 }
             }

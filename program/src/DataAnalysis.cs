@@ -36,6 +36,7 @@ namespace Ni9239
         {
             return SignalProcessing.Channels(options, channelCount);
         }
+        internal const string StatisticsHeader="channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_min,cycle_max,cycle_peak_to_peak,cycle_ac_equivalent_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz,statistics_scope,interval_valid,interval_mean,interval_rms,interval_min,interval_max,interval_peak_to_peak,interval_ac_equivalent_peak";
         private static string DataCsvText(string value) { return "\"" + (value ?? "").Replace("\"", "\"\"") + "\""; }
         private const string TargetBandFrequencyPolicy = "frequencyHz and compatible peakFrequencyHz identify the highest positive finite non-DC PSD bin within the channel's inclusive FrequencyMinimum/FrequencyMaximum target band; no interpolation or zero padding; ties select the lower bin; unavailable results are null with frequencyValid=false and frequencyReason";
         private static AnalysisSeries WriteBand(SessionInfo session, ChannelProcessingOptions channel,
@@ -204,7 +205,7 @@ namespace Ni9239
             using (StreamWriter statsWriter = settings.Any(x=>x.StatsEnabled && captured[x.Channel]) ? Csv(statisticsFile):null)
             using (StreamWriter spectrumWriter = spectra.Any(x=>x) ? Csv(spectrumFile):null)
             {
-                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_ac_equivalent_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz,statistics_scope,interval_valid,interval_mean,interval_rms,interval_ac_rms,interval_min,interval_max,interval_peak_to_peak,interval_ac_equivalent_peak");
+                if(statsWriter!=null) statsWriter.WriteLine(StatisticsHeader);
                 if(spectrumWriter!=null) spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int c = 0; c < channelCount; c++)
                 {
@@ -282,14 +283,14 @@ namespace Ni9239
                     Func<string,string> field=key=>row[key]==null?"":Number(Convert.ToDouble(row[key],Inv));
                     statsWriter.WriteLine(string.Join(",",new[]{
                         SessionIO.ChannelLabel(session,c),count.ToString(Inv),cycles[c].Cycles.ToString(Inv),
-                        field("frequencyHz"),field("meanV"),field("rmsV"),field("cycleStdDev"),
+                        field("frequencyHz"),field("meanV"),field("rmsV"),
                         field("minV"),field("maxV"),field("peakToPeakV"),field("acEquivalentPeak"),
                         DataCsvText(unit),DataCsvText(alias),cycles[c].Cycles>0?"1":"0",cycles[c].Method,
                         DataCsvText(cycles[c].Reason),field("cycleStartOffsetSamples"),field("cycleEndOffsetSamples"),
                         channel.Filter,field("fftSize"),field("resolutionHz"),field("segments"),field("peakFrequencyHz"),
                         Number(channel.FrequencyMinimum),Number(channel.FrequencyMaximum),
                         (string)row["statisticsScope"],"1",field("intervalMean"),field("intervalRms"),
-                        field("intervalAcRms"),field("intervalMin"),field("intervalMax"),
+                        field("intervalMin"),field("intervalMax"),
                         field("intervalPeakToPeak"),field("intervalAcEquivalentPeak")}));
                 }
             }

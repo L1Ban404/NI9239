@@ -15,6 +15,7 @@ namespace Ni9239
         public string Coupling = "dc";
         public VirtualChannelDefinition[] VirtualChannels = new VirtualChannelDefinition[0];
         public ChannelProcessingOptions[] ChannelSettings;
+        public CalibrationProfile Calibration;
         public MeasurementChannelOptions[] MeasurementChannels;
         public int Channel = 0;
         public int ReferenceChannel = 1;
@@ -41,7 +42,7 @@ namespace Ni9239
         public string Domain = "";
         public int Channel = -1;
         public string Quantity = "";
-        public string Alias = "", Unit = "1";
+        public string Alias = "", Unit = "V";
         public string XLabel;
         public string YLabel;
         public double[] X;
@@ -117,7 +118,7 @@ namespace Ni9239
                 if (series.Domain == "frequency") series.YLabel = ChannelMetadata.PsdLabel(series.Unit);
                 else if (series.Quantity == "drift") series.YLabel = "频偏 / Hz";
                 else if (series.Quantity == "phase") series.YLabel = "相位 / °";
-                else if (kind == "lockin") series.YLabel = "有效值 / " + ChannelMetadata.UnitText(series.Unit);
+                else if (kind == "lockin") series.YLabel = (series.Quantity=="convergence" || series.Quantity=="segment"?"交流等效峰值 / ":"有效值 / ") + ChannelMetadata.UnitText(series.Unit);
                 else series.YLabel = "信号 / " + ChannelMetadata.UnitText(series.Unit);
             }
             cancel.ThrowIfCancellationRequested();

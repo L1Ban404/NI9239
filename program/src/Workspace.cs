@@ -155,6 +155,52 @@ namespace Ni9239
             }
         }
 
+        // Merge only at save time. The time-domain result can be reused after
+        // a single-frequency edit, so its cached CSV must remain unchanged.
+        private static void AppendToneStatistics(string path,Dictionary<string,object> summaries,SessionInfo session)
+        {
+            object value;
+            if(!summaries.TryGetValue("lockin",out value))return;
+            var summary=value as Dictionary<string,object>;
+            if(summary==null || !summary.TryGetValue("channels",out value))return;
+            var extra=new Dictionary<string,string>();
+            var rows=new Dictionary<string,string>();
+            string header=AnalysisEngine.StatisticsHeader;
+            if(File.Exists(path))
+            {
+                foreach(string line in File.ReadLines(path).Skip(1))
+                    rows.Add(line.Substring(0,line.IndexOf(',')),line);
+            }
+            var names=header.Split(',');
+            foreach(Dictionary<string,object> row in (System.Collections.IEnumerable)value)
+            {
+                if(!Convert.ToBoolean(row["enabled"],Inv))continue;
+                int c=Convert.ToInt32(row["channel"],Inv);
+                string channel=SessionIO.ChannelLabel(session,c);
+                Func<string,string> number=key=>row.ContainsKey(key) && row[key]!=null?
+                    AnalysisEngine.Number(Convert.ToDouble(row[key],Inv)):"";
+                string method=row.ContainsKey("method")?Convert.ToString(row["method"],Inv):"";
+                string status=row.ContainsKey("quality")?Convert.ToString(row["quality"],Inv):"测量无效";
+                extra[channel]=String.Join(",",new[]{number(method=="fixed"?"nominalFrequencyHz":"fitHz"),
+                    number("phaseDegrees"),number("peak"),ChannelMetadata.CsvText(method),ChannelMetadata.CsvText(status)});
+                if(rows.ContainsKey(channel))continue;
+                var cells=new string[names.Length];cells[0]=channel;
+                cells[Array.IndexOf(names,"unit")]=ChannelMetadata.CsvText(ChannelMetadata.Unit(session,c));
+                cells[Array.IndexOf(names,"alias")]=ChannelMetadata.CsvText(ChannelMetadata.Name(session,c));
+                rows.Add(channel,String.Join(",",cells));
+            }
+            if(extra.Count==0)return;
+            using(var output=new StreamWriter(path,false,new UTF8Encoding(true)))
+            {
+                output.WriteLine(header+",tone_frequency_Hz,tone_phase_deg,tone_equivalent_peak,tone_method,tone_quality");
+                for(int c=0;c<SessionIO.ChannelCount(session);c++)
+                {
+                    string name=SessionIO.ChannelLabel(session,c);
+                    if(rows.ContainsKey(name))output.WriteLine(rows[name]+","+(extra.ContainsKey(name)?extra[name]:",,,,"));
+                }
+            }
+        }
+
         private static string SavePrepared(SessionInfo session, string format, string destinationRoot,
             IDictionary<string, AnalysisOptions> configurations, object acquisitionConfiguration,
             IDictionary<string, AnalysisResult> results, IDictionary<string, string> attachments,
@@ -223,6 +269,7 @@ namespace Ni9239
                         }
                     }
                 }
+                if(saved!=null)AppendToneStatistics(Path.Combine(stage,"statistics.csv"),summaries,saved);
                 if(saved!=null && attachments!=null)foreach(var image in attachments)
                     CopyFile(image.Value,Path.Combine(stage,SafeFileName(image.Key)),cancel,state);
                 WriteJson(Path.Combine(stage,"config.json"),new {schemaVersion=2,acquisition=acquisitionConfiguration,analyses=configurations,summaries=summaries});

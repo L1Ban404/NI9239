@@ -353,7 +353,7 @@ namespace Ni9239
                     {
                         string y=YLabel.StartsWith("功率谱密度 / ")?YLabel.Substring("功率谱密度 / ".Length):
                             YLabel.StartsWith("信号 / ")?YLabel.Substring("信号 / ".Length):
-                            YLabel.StartsWith("有效值 / ")?YLabel.Substring("有效值 / ".Length):
+                            YLabel.StartsWith("交流等效峰值 / ")?"等效峰值 "+YLabel.Substring("交流等效峰值 / ".Length):
                             YLabel=="相对目标频偏 / Hz"?"频偏 Hz":YLabel;
                         if(y=="U（各通道见图例）")y="各通道单位";
                         string x=LogFrequency?"Hz（对数）":XLabel=="频率 / Hz"?"Hz":XLabel=="时间 / s"?"s":XLabel;
