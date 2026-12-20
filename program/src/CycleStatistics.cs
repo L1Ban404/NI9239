@@ -53,6 +53,7 @@ namespace Ni9239
             internal double Mean,Min=double.PositiveInfinity,Max=double.NegativeInfinity;
             double weight,m2;
             internal double Deviation {get{return Math.Sqrt(Math.Max(0,m2/weight));}}
+            internal double Amplitude {get{return Math.Sqrt(2)*Rms;}}
             internal double Rms {get{return Math.Sqrt(Math.Max(0,m2/weight+Mean*Mean));}}
 
             internal CycleStatistics(long n,double min,double max)
@@ -182,7 +183,7 @@ namespace Ni9239
                 row["minV"]=ok?(object)Min:null;
                 row["maxV"]=ok?(object)Max:null;
                 row["peakToPeakV"]=ok?(object)(Max-Min):null;
-                row["halfPeakToPeak"]=ok?(object)((Max-Min)*0.5):null;
+                row["amplitude"]=ok?(object)Amplitude:null;
             }
         }
 

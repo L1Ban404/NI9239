@@ -110,6 +110,9 @@ class Regression
                     (psd ? Math.Abs((double)row["peakFrequencyHz"]-60)<1e-5 : row["peakFrequencyHz"]==null) &&
                     values[Array.IndexOf(header,"frequency_Hz")]==AnalysisEngine.Number((double)row["frequencyHz"]) &&
                     values[Array.IndexOf(header,"cycle_rms")]==AnalysisEngine.Number((double)row["rmsV"]) &&
+                    Math.Abs((double)row["amplitude"]-Math.Sqrt(7.125))<1e-5 &&
+                    values[Array.IndexOf(header,"cycle_amplitude")]==AnalysisEngine.Number((double)row["amplitude"]) &&
+                    dc["amplitude"]==null && lines[2].Split(',')[Array.IndexOf(header,"cycle_amplitude")]=="" &&
                     dc["frequencyHz"]==null && dc["rmsV"]==null && lines[2].Split(',')[Array.IndexOf(header,"cycle_rms")]=="" &&
                     File.Exists(Path.Combine(folder,"spectrum.csv"))==psd,"range, CSV, DC, PSD independence "+psd);
             }
@@ -131,18 +134,18 @@ class Regression
             df=Math.Max(df,Math.Abs(stats.Frequency-hz));
             dm=Math.Max(dm,Math.Abs(stats.Mean-1.25));
             dr=Math.Max(dr,Math.Abs(stats.Rms-Math.Sqrt(1.25*1.25+2)));
-            da=Math.Max(da,Math.Abs((stats.Max-stats.Min)/2-2));
+            da=Math.Max(da,Math.Abs(stats.Amplitude-Math.Sqrt(7.125)));
             var random=new Random(k);
             var trial=Cycle(x.Select(v=>v+0.04*(random.NextDouble()-0.5)).ToArray(),fs);
             if(trial.Cycles!=2)throw new Exception("noisy "+trial.Reason);
             noisy=Math.Max(noisy,Math.Abs(trial.Frequency-hz));
         }
         Check(df<1e-4 && dm<1e-5 && dr<1e-5 && da<2e-5,
-            "50 ms / 53.27 Hz, 32 phases, max errors Hz="+df+" mean="+dm+" RMS="+dr+" half-pp="+da);
+            "50 ms / 53.27 Hz, 32 phases, max errors Hz="+df+" mean="+dm+" RMS="+dr+" amplitude="+da);
         Check(noisy<0.02,"uniform noise +/-0.02 max Hz error "+noisy);
         var square=Cycle(Enumerable.Range(0,365).Select(i=>i%100<25?4.0:0.0).ToArray(),1000);
         Check(square.Cycles==3 && Math.Abs(square.Frequency-10)<1e-10 && Math.Abs(square.Mean-1)<1e-10 &&
-            Math.Abs(square.Rms-2)<1e-10 && Math.Abs(square.Deviation-Math.Sqrt(3))<1e-10,"25% duty square, complete periods only");
+            Math.Abs(square.Rms-2)<1e-10 && Math.Abs(square.Amplitude-2*Math.Sqrt(2))<1e-10 && Math.Abs(square.Deviation-Math.Sqrt(3))<1e-10,"25% duty square, complete periods only");
         var triangle=Cycle(Enumerable.Range(0,10500).Select(i=>Math.Abs((i%100)/50.0-1)).ToArray(),1000);
         Check(triangle.Cycles==105 && Math.Abs(triangle.Frequency-10)<1e-9,"long triangle, regression");
         var one=Cycle(Enumerable.Range(0,1000).Select(i=>Math.Cos(2*Math.PI*i/1000+0.2)).ToArray(),1000);
