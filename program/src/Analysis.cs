@@ -32,12 +32,15 @@ namespace Ni9239
         public double EndSeconds = 0;
         public double SearchFraction = 0.1;
         public int MaxPlotPoints = 4000;
+        // Only GUI-owned analysis directories live as long as their views.
+        internal bool Interactive;
         public double MaxAnalysisSeconds = 0;
         public bool StoreTimeSeriesCsv;
     }
 
     public sealed class AnalysisSeries
     {
+        internal TraceSource Detail;
         public string Name;
         public string Domain = "";
         public int Channel = -1;
@@ -516,20 +519,32 @@ namespace Ni9239
 
     internal sealed class PlotBucket
     {
-        private readonly long size; private long count; private double min, max, minX, maxX;
+        private readonly long size;
+        private readonly bool includeEdges;
+        private long count;
+        private double min,max,minX,maxX,firstX,firstY,lastX,lastY;
         internal readonly List<double> X = new List<double>(); internal readonly List<double> Y = new List<double>();
-        internal PlotBucket(long size) { this.size = size; }
+        internal PlotBucket(long size,bool edges=false) { this.size=size; includeEdges=edges; }
         internal void Add(double x, double y)
         {
-            if (count == 0) { min = max = y; minX = maxX = x; }
+            if (count == 0) { firstY=min=max=y; firstX=minX=maxX=x; }
+            lastX=x;lastY=y;
             if (y < min) { min = y; minX = x; } if (y > max) { max = y; maxX = x; }
             count++; if (count == size) Flush();
         }
         internal void Flush()
         {
             if (count == 0) return;
-            if (minX <= maxX) { X.Add(minX); Y.Add(min); if (maxX != minX) { X.Add(maxX); Y.Add(max); } }
-            else { X.Add(maxX); Y.Add(max); X.Add(minX); Y.Add(min); } count = 0;
+            if(includeEdges)Point(firstX,firstY);
+            if(minX<=maxX){Point(minX,min);Point(maxX,max);}
+            else{Point(maxX,max);Point(minX,min);}
+            if(includeEdges)Point(lastX,lastY);
+            count=0;
+        }
+        void Point(double x,double y)
+        {
+            if(X.Count>0 && X[X.Count-1]==x)return;
+            X.Add(x);Y.Add(y);
         }
     }
 

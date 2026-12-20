@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -41,7 +41,7 @@ namespace Ni9239
         private const string TargetBandFrequencyPolicy = "frequencyHz and compatible peakFrequencyHz identify the highest positive finite non-DC PSD bin within the channel's inclusive FrequencyMinimum/FrequencyMaximum target band; no interpolation or zero padding; ties select the lower bin; unavailable results are null with frequencyValid=false and frequencyReason";
         private static AnalysisSeries WriteBand(SessionInfo session, ChannelProcessingOptions channel,
             long first,long last,StreamWriter writer,Dictionary<string,object> metric,int maxPoints,
-            bool includeChannel,CancellationToken cancel,double[] cached=null)
+            bool includeChannel,CancellationToken cancel,double[] cached=null,string detailDirectory=null)
         {
             int c=channel.Channel;
             string alias=ChannelMetadata.Name(session,c),unit=ChannelMetadata.Unit(session,c);
@@ -84,48 +84,58 @@ namespace Ni9239
                 expected=(long)Math.Ceiling((high-low)/(double)metric["resolutionHz"])+1;
                 expected=Math.Min(welch.Size/2+1,expected);
             }
-            // Keep fine spectra intact. For large exports, retain extrema for each plot column.
-            long limit=Math.Max(65536,maxPoints);
-            var plot=new PlotBucket(expected<=limit?1:(expected+limit/2-1)/(limit/2));
-            long bins=0; double peak=0,frequency=0;
-            Action<double,double> emit=(f,p)=>{
-                if((bins&4095)==0)cancel.ThrowIfCancellationRequested();
-                if(f>0){bins++;if(p>peak && Finite(p)){peak=p;frequency=f;}}
-                double db=10*Math.Log10(Math.Max(1e-30,p));
-                writer.WriteLine(prefix+Number(f)+","+Number(p)+","+Number(db)+suffix);
-                plot.Add(f,db);
-            };
-            if(band!=null)
+            bool interactive=detailDirectory!=null;
+            double effectiveRate=band==null?(double)metric["effectiveRateHz"]:rate;
+            using(var detail=interactive?new TraceBuilder(detailDirectory,null,c,0,effectiveRate,band==null?welch.Size:count):null)
             {
-                band.Run(scan,emit,cancel);
-                metric["fftSize"]=count;metric["resolutionHz"]=metric["minimumSpacingHz"]=band.Step;
-                metric["segments"]=1;metric["effectiveSeconds"]=count/rate;metric["effectiveRateHz"]=rate;
-                metric["spectralCoveredSamples"]=count;metric["overlapFraction"]=0;
-                metric["algorithm"]="full-record zoom CZT";metric["frequencyTiles"]=band.Tiles;
+                // The initial envelope is only a fallback while a viewport is being read.
+                long limit=Math.Max(65536,maxPoints);
+                var plot=interactive?new PlotBucket(Math.Max(1,(expected+1023)/1024),true):
+                    new PlotBucket(expected<=limit?1:(expected+limit/2-1)/(limit/2));
+                long bins=0; double peak=0,frequency=0;
+                Action<double,double> emit=(f,p)=>{
+                    if((bins&4095)==0)cancel.ThrowIfCancellationRequested();
+                    if(f>0){bins++;if(p>peak && Finite(p)){peak=p;frequency=f;}}
+                    double db=10*Math.Log10(Math.Max(1e-30,p));
+                    writer.WriteLine(prefix+Number(f)+","+Number(p)+","+Number(db)+suffix);
+                    if(detail!=null)detail.AddPower(f,p);
+                    plot.Add(f,db);
+                    // DC may disappear on a log axis. Start the positive-frequency
+                    // overview in a fresh group so its first bin is still available.
+                    if(interactive && f==0)plot.Flush();
+                };
+                if(band!=null)
+                {
+                    band.Run(scan,emit,cancel);
+                    metric["fftSize"]=count;metric["resolutionHz"]=metric["minimumSpacingHz"]=band.Step;
+                    metric["segments"]=1;metric["effectiveSeconds"]=count/rate;metric["effectiveRateHz"]=rate;
+                    metric["spectralCoveredSamples"]=count;metric["overlapFraction"]=0;
+                    metric["algorithm"]="full-record zoom CZT";metric["frequencyTiles"]=band.Tiles;
+                }
+                else
+                {
+                    scan(x=>welch.Add(x,cancel));
+                    var result=welch.Finish();
+                    metric["fftSize"]=welch.Size;metric["segments"]=result.Segments;
+                    metric["spectralCoveredSamples"]=welch.Covered(result.Segments);
+                    for(int i=0;i<result.Frequency.Length;i++)
+                        if(result.Frequency[i]>=low && result.Frequency[i]<=high)emit(result.Frequency[i],result.Pxx[i]);
+                }
+                metric["frequencyMinimumHz"]=low;metric["frequencyMaximumHz"]=high;
+                metric["frequencyBinsInBand"]=bins;metric["enbwHz"]=1.5*(double)metric["resolutionHz"];
+                metric["frequencyHz"]=metric["peakFrequencyHz"]=metric["frequencyPeakPsd"]=null;
+                metric["frequencyValid"]=false;
+                if(bins==0){metric["frequencyStatus"]="no_bin_in_band";metric["frequencyReason"]="频带内无非直流频点，请扩大频带或延长采样。";metric["spectrumError"]=metric["frequencyReason"];}
+                else if(max<=min){metric["frequencyStatus"]="constant_input";metric["frequencyReason"]="输入为常量。";}
+                else if(peak<=0){metric["frequencyStatus"]="no_positive_power_in_band";metric["frequencyReason"]="无有效谱峰。";}
+                else{
+                    metric["frequencyHz"]=metric["peakFrequencyHz"]=frequency;metric["frequencyPeakPsd"]=peak;
+                    metric["frequencyValid"]=true;metric["frequencyStatus"]="valid";metric["frequencyReason"]="";
+                }
+                plot.Flush();
+                return new AnalysisSeries{Detail=detail==null?null:detail.Finish(),Name=alias+" PSD",Domain="frequency",Channel=c,Alias=alias,Unit=unit,
+                    XLabel="频率 / Hz",YLabel=ChannelMetadata.PsdLabel(unit),X=plot.X.ToArray(),Y=plot.Y.ToArray()};
             }
-            else
-            {
-                scan(x=>welch.Add(x,cancel));
-                var result=welch.Finish();
-                metric["fftSize"]=welch.Size;metric["segments"]=result.Segments;
-                metric["spectralCoveredSamples"]=welch.Covered(result.Segments);
-                for(int i=0;i<result.Frequency.Length;i++)
-                    if(result.Frequency[i]>=low && result.Frequency[i]<=high)emit(result.Frequency[i],result.Pxx[i]);
-            }
-            metric["frequencyMinimumHz"]=low;metric["frequencyMaximumHz"]=high;
-            metric["frequencyBinsInBand"]=bins;metric["enbwHz"]=1.5*(double)metric["resolutionHz"];
-            metric["frequencyHz"]=metric["peakFrequencyHz"]=metric["frequencyPeakPsd"]=null;
-            metric["frequencyValid"]=false;
-            if(bins==0){metric["frequencyStatus"]="no_bin_in_band";metric["frequencyReason"]="频带内无非直流频点，请扩大频带或延长采样。";metric["spectrumError"]=metric["frequencyReason"];}
-            else if(max<=min){metric["frequencyStatus"]="constant_input";metric["frequencyReason"]="输入为常量。";}
-            else if(peak<=0){metric["frequencyStatus"]="no_positive_power_in_band";metric["frequencyReason"]="无有效谱峰。";}
-            else{
-                metric["frequencyHz"]=metric["peakFrequencyHz"]=frequency;metric["frequencyPeakPsd"]=peak;
-                metric["frequencyValid"]=true;metric["frequencyStatus"]="valid";metric["frequencyReason"]="";
-            }
-            plot.Flush();
-            return new AnalysisSeries{Name=alias+" PSD",Domain="frequency",Channel=c,Alias=alias,Unit=unit,
-                XLabel="频率 / Hz",YLabel=ChannelMetadata.PsdLabel(unit),X=plot.X.ToArray(),Y=plot.Y.ToArray()};
         }
 
         private static AnalysisResult RunDataAnalysis(SessionInfo session, AnalysisOptions options, string directory,
@@ -144,16 +154,19 @@ namespace Ni9239
             }
             var statistics = new RunningStats[channelCount];
             var timePlots = new PlotBucket[channelCount];
+            var builders = new TraceBuilder[channelCount];
+            var details = new TraceSource[channelCount];
             var spectra = new bool[channelCount];
             var spectrumErrors = new string[channelCount];
             bool[] captured = EnabledMask(session), enabled = new bool[channelCount];
             long bucketSize = Math.Max(1, (count + options.MaxPlotPoints / 2 - 1) / (options.MaxPlotPoints / 2));
+            if(options.Interactive)bucketSize=Math.Max(1,(count+1023)/1024);
             for (int c = 0; c < channelCount; c++)
             {
                 cancel.ThrowIfCancellationRequested();
                 enabled[c] = captured[c] && settings[c].HasAnalysis;
                 statistics[c] = new RunningStats();
-                if (enabled[c] && settings[c].TimeEnabled) timePlots[c] = new PlotBucket(bucketSize);
+                if (enabled[c] && settings[c].TimeEnabled) timePlots[c] = new PlotBucket(bucketSize,options.Interactive);
                 if (!enabled[c] || !settings[c].PsdEnabled) continue;
                 if (count < FftResolution.MinimumSize) spectrumErrors[c] = "至少需要 64 个真实样本才能计算频谱；未进行补零。";
                 else spectra[c]=true;
@@ -170,32 +183,44 @@ namespace Ni9239
             if(readTime && requested>0 && count<=Math.Min(32L<<20,BandSpectrum.Budget/16)/(8*requested))
                 foreach(int c in needed)cached[c]=new double[count];
             long processed = readTime?0:count;
-            if(readTime)
-            using (StreamWriter writer = options.StoreTimeSeriesCsv ? Csv(processedFile) : null)
+            try
             {
-                if (writer != null) { writer.Write("sample_index,time_s"); for (int c = 0; c < channelCount; c++) if (enabled[c]) writer.Write("," + SessionIO.ChannelLabel(session, c) + "_processed_V"); writer.WriteLine(); }
-                foreach (SampleBlock block in Selected(session, first, last, dcOffsets, cancel))
+                if(options.Interactive && timePlots.Any(p=>p!=null))
                 {
-                    cancel.ThrowIfCancellationRequested();
-                    for (int n = 0; n < block.Count; n++)
+                    var input=new TraceInput(session);
+                    for(int c=0;c<channelCount;c++)if(timePlots[c]!=null)
+                        builders[c]=new TraceBuilder(directory,input,c,first,1,session.Rate);
+                }
+                if(readTime)
+                using (StreamWriter writer = options.StoreTimeSeriesCsv ? Csv(processedFile) : null)
+                {
+                    if (writer != null) { writer.Write("sample_index,time_s"); for (int c = 0; c < channelCount; c++) if (enabled[c]) writer.Write("," + SessionIO.ChannelLabel(session, c) + "_processed_V"); writer.WriteLine(); }
+                    foreach (SampleBlock block in Selected(session, first, last, dcOffsets, cancel))
                     {
-                        long index = block.StartIndex + n; double time = index / session.Rate;
-                        if (writer != null) writer.Write(index.ToString(Inv) + "," + Number(time));
-                        for (int c = 0; c < channelCount; c++)
+                        cancel.ThrowIfCancellationRequested();
+                        for (int n = 0; n < block.Count; n++)
                         {
-                            if (!enabled[c]) continue;
-                            // Shared preprocessing has already applied coupling/filter exactly once.
-                            double value = block.Data[n * block.Stride + c];
-                            if (!Finite(value)) throw new InvalidDataException(SessionIO.ChannelLabel(session, c) + " 处理后数据出现非有限值。");
-                            if(cached[c]!=null)cached[c][processed]=value;
-                            if(settings[c].StatsEnabled) statistics[c].Add(value);
-                            if (timePlots[c] != null) timePlots[c].Add(time, value);
-                            if (writer != null && enabled[c]) writer.Write("," + Number(value));
+                            long index = block.StartIndex + n; double time = index / session.Rate;
+                            if (writer != null) writer.Write(index.ToString(Inv) + "," + Number(time));
+                            for (int c = 0; c < channelCount; c++)
+                            {
+                                if (!enabled[c]) continue;
+                                // Shared preprocessing has already applied coupling/filter exactly once.
+                                double value = block.Data[n * block.Stride + c];
+                                if (!Finite(value)) throw new InvalidDataException(SessionIO.ChannelLabel(session, c) + " 处理后数据出现非有限值。");
+                                if(cached[c]!=null)cached[c][processed]=value;
+                                if(settings[c].StatsEnabled) statistics[c].Add(value);
+                                if (timePlots[c] != null) timePlots[c].Add(time, value);
+                                if (builders[c] != null) builders[c].Add(value);
+                                if (writer != null && enabled[c]) writer.Write("," + Number(value));
+                            }
+                            if (writer != null) writer.WriteLine(); processed++;
                         }
-                        if (writer != null) writer.WriteLine(); processed++;
                     }
                 }
+                for(int c=0;c<channelCount;c++)if(builders[c]!=null)details[c]=builders[c].Finish();
             }
+            finally{foreach(var builder in builders)if(builder!=null)builder.Dispose();}
             if (processed != count) throw new InvalidDataException("处理的样本数量与所选时段不符。");
 
             var cycles=MeasureCycles(session,first,last,statistics,cached,cancel);
@@ -236,10 +261,10 @@ namespace Ni9239
                         timePlots[c].Flush();
                         result.Series.Add(new AnalysisSeries { Name = alias + " · " + channel.Filter,
                             Alias = alias, Unit = unit,
-                            Domain = "time", Channel = c, XLabel = "时间 / s", YLabel = "信号 / " + ChannelMetadata.UnitText(unit),
+                            Detail=details[c], Domain = "time", Channel = c, XLabel = "时间 / s", YLabel = "信号 / " + ChannelMetadata.UnitText(unit),
                             X = timePlots[c].X.ToArray(), Y = timePlots[c].Y.ToArray() });
                     }
-                    if(spectra[c]) result.Series.Add(WriteBand(session,channel,first,last,spectrumWriter,metric,options.MaxPlotPoints,true,cancel,cached[c]));
+                    if(spectra[c]) result.Series.Add(WriteBand(session,channel,first,last,spectrumWriter,metric,options.MaxPlotPoints,true,cancel,cached[c],options.Interactive?directory:null));
 
                     metric["psdPeakValid"]=metric["frequencyValid"];
                     metric["psdPeakReason"]=metric["frequencyReason"];
@@ -299,7 +324,8 @@ namespace Ni9239
             summary["processingOrder"] = "shared complete-window coupling and per-channel filter once -> interval selection -> enabled time waveform/statistics/PSD";
             summary["filterPolicy"] = "reads shared processed samples; no second filtering; full-window filter state continuous across blocks; startup transient included when selected";
             summary["spectrumPolicy"] = "Full-record zoom CZT or Welch PSD after channel filtering; periodic Hann; configurable overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
-            summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv use the full selection; cycle fields require complete periods; interval fields cover the selection";
+            summary["plotPolicy"] = (options.Interactive?"adaptive M4 overview and full-resolution viewport samples":"bounded min/max envelopes")+
+                "; exported time series, spectrum.csv use the full selection; cycle fields require complete periods; interval fields cover the selection";
             summary["frequencyPolicy"] = "frequencyHz: same-slope crossing regression with optional short sinusoid fit. peakFrequencyHz: independent in-band PSD maximum.";
             summary["statisticsPolicy"] = "statisticsScope selects cycle or interval. statisticsValid applies to cycle fields. Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. AC equivalent peak = sqrt(2) * RMS after subtracting the whole-cycle mean (cycleStdDev). count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
             summary["timeSeriesCsvExported"] = options.StoreTimeSeriesCsv;

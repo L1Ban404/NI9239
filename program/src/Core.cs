@@ -775,7 +775,7 @@ namespace Ni9239
             }
         }
 
-        private static string SafeDataPath(SessionInfo session, string name)
+        internal static string SafeDataPath(SessionInfo session, string name)
         {
             if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name) throw new InvalidDataException("数据文件名必须位于会话目录内。");
             return Path.Combine(session.Directory, name);

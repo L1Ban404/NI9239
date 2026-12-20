@@ -14,11 +14,14 @@ namespace Ni9239
         public double[] X, Y;
         public Color Color;
         public bool RightAxis;
+        internal TraceSource Detail;
+        internal bool LinearPower,Exact;
+        internal long SampleIndex;
         public Curve(string name, double[] x, double[] y, Color color, bool rightAxis = false)
         { Name = name; X = x; Y = y; Color = color; RightAxis = rightAxis; }
     }
 
-    public sealed class SignalPlot : Control
+    public sealed partial class SignalPlot : Control
     {
         public static readonly Color[] Colors = {
             Color.FromArgb(37, 99, 235), Color.FromArgb(225, 123, 53),
@@ -35,6 +38,7 @@ namespace Ni9239
         public double Zoom = 1, Pan = 0;
         private Bitmap layer;
         private bool stale=true;
+        internal bool HasDetails {get{return interactive;}}
         private double paintedZoom,paintedPan;
         private readonly Timer promoteTimer=new Timer{Interval=SystemInformation.DoubleClickTime};
         internal event Action Promote;
@@ -101,6 +105,7 @@ namespace Ni9239
         {
             if (!preserveView) CancelDrag();
             Curves = curves ?? new List<Curve>();
+            ResetDetail();
             if(HeaderKey!=null)HeaderKey.Invalidate();
             XLabel = x ?? ""; YLabel = y ?? ""; Caption = caption ?? "";
             AccessibleDescription = Caption + "；横轴 " + XLabel + "；纵轴 " + YLabel +
@@ -220,7 +225,7 @@ namespace Ni9239
         protected override void OnResize(EventArgs e)
         { base.OnResize(e); plotReady = false; stale=true;hasCursor=false; }
         protected override void Dispose(bool disposing)
-        { if (disposing) {navigationMenu.Dispose();promoteTimer.Dispose();if(layer!=null)layer.Dispose();} base.Dispose(disposing); }
+        { if (disposing) {detail.Clear();probe.Clear();navigationMenu.Dispose();promoteTimer.Dispose();if(layer!=null)layer.Dispose();} base.Dispose(disposing); }
 
         public void ResetView()
         {
@@ -403,7 +408,10 @@ namespace Ni9239
                     try
                     {
                         g.SetClip(plot);
-                        DrawCurves(g, plot, xmin, xmax, ymin, ymax, rightMin, rightMax, scale);
+                        DrawCurves(g, plot, xmin, xmax, ymin, ymax, rightMin, rightMax, scale, exporting);
+                        if(!exporting && detail.Failed)
+                            DrawText(g,"细节读取失败，当前显示概览",numberFont,Ink,
+                                new RectangleF(plot.Left+5,plot.Top+4,plot.Width-10,line));
                     }
                     finally { g.Restore(clipped); }
                 }
@@ -667,9 +675,9 @@ namespace Ni9239
         }
 
         private void DrawCurves(Graphics g, RectangleF plot, double xmin, double xmax, double ymin, double ymax,
-            double rightMin, double rightMax, float scale)
+            double rightMin, double rightMax, float scale, bool export)
         {
-            foreach (Curve c in Curves)
+            foreach (Curve c in VisibleCurves(xmin,xmax,(int)Math.Ceiling(plot.Width),export))
             {
                 if (c == null || c.X == null || c.Y == null) continue;
                 using (Pen pen = new Pen(c.Color, 1.55f * scale))
@@ -690,6 +698,9 @@ namespace Ni9239
                         if(plot.Contains(px,py))g.DrawEllipse(pen,px-2*scale,py-2*scale,4*scale,4*scale);
                     }
                     bool dense=end-begin>plot.Width*5;
+                    bool markers=c.Exact && end-begin>1 && end-begin<=plot.Width/(7*scale)+3;
+                    if(c.Detail!=null && !markers && end-begin>=2 &&
+                       DrawTrace(g,pen,c,begin,end,xmin,xmax,ymin,ymax,plot))continue;
                     for (int i = begin; i < end; i++)
                     {
                         if (!Finite(c.X[i]) || !Finite(c.Y[i]))
@@ -700,6 +711,10 @@ namespace Ni9239
                         double x = MapX(c.X[i], xmin, xmax, plot);
                         if(dense)x=Math.Round(x);
                         float y = MapY(c.Y[i], c.RightAxis ? rightMin : ymin, c.RightAxis ? rightMax : ymax, plot);
+                        if(markers && plot.Contains((float)x,y) &&
+                           (i==begin || x-previousX>=7*scale) &&
+                           (i+1==end || MapX(c.X[i+1],xmin,xmax,plot)-x>=7*scale))
+                            g.DrawEllipse(pen,(float)x-2*scale,y-2*scale,4*scale,4*scale);
                         if (active && x == previousX)
                         { low = Math.Min(low, y); high = Math.Max(high, y); lastY = y; }
                         else
@@ -715,6 +730,39 @@ namespace Ni9239
                     if (active && low!=high) DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
                 }
             }
+        }
+
+        // Batch finite trace vertices into one native call. A dense envelope
+        // can cover the same pixels hundreds of times with an antialiased pen.
+        // Retain smooth strokes for resolved shapes and switch to a one-pixel
+        // stroke only for high vertical overdraw. Very deep zooms still use
+        // the clipped path below to avoid GDI+ coordinate overflow.
+        static bool DrawTrace(Graphics g,Pen pen,Curve curve,int begin,int end,
+            double xmin,double xmax,double ymin,double ymax,RectangleF area)
+        {
+            var points=new PointF[end-begin];
+            double travel=0;
+            float previous=0;
+            for(int i=begin;i<end;i++)
+            {
+                float x=MapX(curve.X[i],xmin,xmax,area);
+                float y=MapY(curve.Y[i],ymin,ymax,area);
+                if(!(Math.Abs(x)<30000 && Math.Abs(y)<30000))return false;
+                points[i-begin]=new PointF(x,y);
+                float visible=Math.Min(area.Bottom,Math.Max(area.Top,y));
+                if(i>begin)travel+=Math.Abs(visible-previous);
+                previous=visible;
+            }
+            var mode=g.SmoothingMode;
+            if(travel>area.Width*12 && points.Length>area.Width/3)
+            {
+                g.SmoothingMode=SmoothingMode.None;
+                pen.Width=1;
+            }
+            pen.LineJoin=LineJoin.Round;
+            g.DrawLines(pen,points);
+            g.SmoothingMode=mode;
+            return true;
         }
 
         private static void DrawClippedLine(Graphics g, Pen pen, double x0, double y0, double x1, double y1, RectangleF plot)
@@ -744,7 +792,9 @@ namespace Ni9239
             string x = "x  " + (LogFrequency?Math.Pow(10,targetX):targetX).ToString("G14", Inv);
             string y = "y  " + (ymax - (cursor.Y - plot.Top) * (ymax - ymin) / plot.Height).ToString("G8", Inv);
             Curve nearest = null; int nearestIndex = -1; double nearestDistance = Double.PositiveInfinity;
-            foreach (Curve curve in Curves)
+            var candidates=CursorCurves(targetX);
+            if(candidates==null)return;
+            foreach (Curve curve in candidates)
             {
                 if (curve == null || curve.X == null || curve.Y == null) continue;
                 int count = Math.Min(curve.X.Length, curve.Y.Length), lower = 0, upper = count;
@@ -761,8 +811,18 @@ namespace Ni9239
             if (nearest != null)
             {
                 x = "x  " + (LogFrequency?Math.Pow(10,nearest.X[nearestIndex]):nearest.X[nearestIndex]).ToString("G10", Inv);
+                if(nearest.Detail!=null)
+                {
+                    bool time=nearest.Detail.IsTime;
+                    x=(time?"t  ":"f  ")+(LogFrequency?Math.Pow(10,nearest.X[nearestIndex]):nearest.X[nearestIndex]).ToString("G12",Inv)
+                        +(time?" s   #"+nearest.SampleIndex.ToString(Inv):" Hz");
+                    float sx=MapX(nearest.X[nearestIndex],xmin,xmax,plot);
+                    float sy=MapY(nearest.Y[nearestIndex],ymin,ymax,plot);
+                    if(plot.Contains(sx,sy))using(var dot=new SolidBrush(nearest.Color))g.FillEllipse(dot,sx-3*scale,sy-3*scale,6*scale,6*scale);
+                }
                 y = (nearest.Name ?? "y") + (nearest.RightAxis ? " · 右轴  " : "  ") + nearest.Y[nearestIndex].ToString("G8", Inv);
             }
+            else if(interactive)return;
             float width = Math.Min(plot.Width - 8 * scale, Math.Max(Measure(g, x, font).Width, Measure(g, y, font).Width) + 20 * scale);
             float height = 2 * line + 12 * scale;
             if (width < 30 * scale) return;

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -7,10 +7,16 @@ using System.Threading;
 
 namespace Ni9239
 {
-    // Only metadata, bounded plot envelopes and summaries leave a completed window.
-    // Raw samples and all analysis files belong to that window's disk workspace.
-    public sealed class ContinuousFrame
+    // An interactive consumer owns the processed view until it is replaced.
+    // Acquisition input is discarded before delivery, as in noninteractive mode.
+    public sealed class ContinuousFrame : IDisposable
     {
+        internal ExperimentWorkspace ViewFiles;
+        public void Dispose()
+        {
+            var owner=Interlocked.Exchange(ref ViewFiles,null);
+            if(owner!=null)owner.Dispose();
+        }
         public long Cycle;
         public SessionInfo Session;
         public Dictionary<string, AnalysisResult> Results = new Dictionary<string, AnalysisResult>();
@@ -57,8 +63,8 @@ namespace Ni9239
                         plan = CreatePlan(planProvider());
                         foreach (AnalysisOptions item in plan) item.Coupling = options.Coupling;
                     }
-                    ContinuousFrame completed;
-                    using (ExperimentWorkspace workspace = new ExperimentWorkspace())
+                    var workspace=new ExperimentWorkspace();
+                    try
                     {
                         options.OutputDirectory = workspace.CreateOutputRoot("capture");
                         long currentCycle = cycle;
@@ -105,17 +111,25 @@ namespace Ni9239
                         }
                         processing.Stop();
                         cancel.ThrowIfCancellationRequested();
-                        completed = new ContinuousFrame {
+                        var completed = new ContinuousFrame {
                             Cycle = cycle, Session = Metadata(session), Results = results,
                             CapturedSeconds = session.SampleCount / session.Rate,
                             ProcessingSeconds = processing.Elapsed.TotalSeconds
                         };
                         cancel.ThrowIfCancellationRequested();
-                        // Disposing this owned workspace removes the current raw and derived
-                        // files before another acquisition begins. Cleanup failure stops the loop.
+                        if(frame!=null)
+                        {
+                            if(plan[0].Interactive && results.ContainsKey("data"))
+                            {
+                                workspace.DeleteOutputRoot(options.OutputDirectory);
+                                completed.ViewFiles=workspace;
+                                workspace=null;
+                            }
+                            try{frame(completed);}
+                            catch{completed.Dispose();throw;}
+                        }
                     }
-                    cancel.ThrowIfCancellationRequested();
-                    if (frame != null) frame(completed);
+                    finally{if(workspace!=null)workspace.Dispose();}
                     cancel.ThrowIfCancellationRequested();
                 }
             }
@@ -228,7 +242,7 @@ namespace Ni9239
                 ReferencePhaseDegrees = source.ReferencePhaseDegrees, Tau = source.Tau,
                 Filter = source.Filter, Cutoff = source.Cutoff, HighCutoff = source.HighCutoff, NotchQ = source.NotchQ,
                 FftSize = source.FftSize, StartSeconds = source.StartSeconds, EndSeconds = source.EndSeconds,
-                SearchFraction = source.SearchFraction, MaxPlotPoints = source.MaxPlotPoints,
+                SearchFraction = source.SearchFraction, MaxPlotPoints = source.MaxPlotPoints, Interactive=source.Interactive,
                 MaxAnalysisSeconds = source.MaxAnalysisSeconds, StoreTimeSeriesCsv = source.StoreTimeSeriesCsv,
                 Calibration=source.Calibration, ChannelSettings = CopyChannels(source.ChannelSettings),
                 MeasurementChannels = CopyMeasurements(source.MeasurementChannels),

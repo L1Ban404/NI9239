@@ -69,7 +69,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         IList<AnalysisOptions> planSnapshot;
         SessionInfo lastSession,currentShort,processedShort;AnalysisResult displayedData,lastLock;
         ExperimentWorkspace workspace=new ExperimentWorkspace();
-        CancellationTokenSource cancel;CaptureProgress snapshot;ContinuousFrame pendingFrame;
+        CancellationTokenSource cancel;CaptureProgress snapshot;ContinuousFrame pendingFrame,displayedFrame;
         Button start,stop,save;
         Button calibrate;
         // New measurements share only the calibration applied in this run.
@@ -81,7 +81,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  3.0.1";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  3.1.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             var sampleBar=BuildSampling();
             BuildData();BuildLock();BuildWorkbench();
@@ -572,7 +572,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         string ComputationalDataConfiguration(){return StableKey(DataOptions());}
         string MeasurementSignature(string kind){var settings=Clone(lockSettings);foreach(var setting in settings){setting.DisplayMode="";setting.ManualSegmentSeconds=setting.ManualTrackingSeconds=0;}return StableKey(settings);}
         void ParametersChanged(){if(suppress)return;string current=ComputationalDataConfiguration();if(current==dataConfiguration)return;dataConfiguration=current;dirty=lastSession!=null||dirty;RequestAutomaticAnalysis();if(currentShort!=null)dataStatus.Text="正在计算";else dataStatus.Text="等待采样";if(continuous)CaptureMessage="配置已更新，将从下一窗口生效。";}
-        AnalysisOptions DataOptions(){AnalysisOptions options=pageOptions.ContainsKey("data")?Clone(pageOptions["data"]):new AnalysisOptions();options.Kind="data";options.Calibration=ActiveCalibration();options.Coupling=CouplingMode();options.StartSeconds=(double)from.Value;options.EndSeconds=(double)to.Value;options.ChannelSettings=Clone(channelSettings);options.VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray());options.StoreTimeSeriesCsv=false;return options;}
+        AnalysisOptions DataOptions(){AnalysisOptions options=pageOptions.ContainsKey("data")?Clone(pageOptions["data"]):new AnalysisOptions();options.Kind="data";options.Calibration=ActiveCalibration();options.Coupling=CouplingMode();options.StartSeconds=(double)from.Value;options.EndSeconds=(double)to.Value;options.ChannelSettings=Clone(channelSettings);options.VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray());options.StoreTimeSeriesCsv=false;options.Interactive=true;return options;}
         AnalysisOptions MeasurementOptions(string kind)
         {
             AnalysisOptions o=pageOptions.ContainsKey(kind)?Clone(pageOptions[kind]):new AnalysisOptions();o.Kind=kind;o.Calibration=ActiveCalibration();o.Coupling=CouplingMode();
@@ -624,8 +624,8 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void ClearResults()
         {
-            ResetActual();
-            foreach(AnalysisResult result in results.Values)DeleteResultFiles(result);results.Clear();measurementDirty.Clear();continuousResults.Clear();displayedData=lastLock=null;if(processedRoot.Length>0)workspace.DeleteOutputRoot(processedRoot);processedRoot=preparedSignature="";processedShort=null;lock(sync){generation++;pendingFrame=null;}
+            ResetActual();ReleaseDisplayedFrame();
+            foreach(AnalysisResult result in results.Values)DeleteResultFiles(result);results.Clear();measurementDirty.Clear();continuousResults.Clear();displayedData=lastLock=null;if(processedRoot.Length>0)workspace.DeleteOutputRoot(processedRoot);processedRoot=preparedSignature="";processedShort=null;DiscardPendingFrame();
             foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})plot.SetCurves(new List<Curve>(),"","","等待采样 / 自动计算");foreach(DataGridViewRow row in statistics.Rows){row.Cells[0].Value=ChannelName(row.Index);row.Cells[1].Value="0";foreach(DataGridViewCell cell in row.Cells){cell.Tag=null;if(cell.ColumnIndex>=2)cell.Value="—";}row.ErrorText="";}UpdateInactiveRows();dataStatus.Text="等待采样";ToneMessage("等待测量");
         }
         void ClearCurrent(bool replace){analysisPending=saveAfterAnalysis=false;configurationRevision++;automaticError="";ClearResults();if(replace){ExperimentWorkspace old=workspace;workspace=new ExperimentWorkspace();old.Dispose();}lastSession=currentShort=null;capturedConfiguration=null;savedDirectory="";dirty=false;lock(sync){snapshot=null;completed=displayedCycle=0;}}
@@ -641,7 +641,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             capturedConfiguration=new{Mode=continuous?"continuous":options.Mode,Device=device,RequestedRateHz=requested,Seconds=options.Seconds,Coupling=options.Coupling,EnabledChannels=PhysicalMask(),VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()),RawData="physical channel input"};
             if(continuous)
             {
-                Work(delegate(CancellationToken token){try{ContinuousCapture.Run(options,delegate{lock(sync)return planSnapshot;},token,delegate(CaptureProgress p){lock(sync){if(generation==runGeneration)snapshot=p;}},delegate(ContinuousFrame frame){lock(sync){if(generation==runGeneration){pendingFrame=frame;completed=frame.Cycle;}}});}catch(OperationCanceledException){if(!token.IsCancellationRequested)throw;}return null;},delegate(object value){CaptureMessage="持续采样已停止 · 当前窗口磁盘缓存已清理 · 保存禁用";});
+                Work(delegate(CancellationToken token){try{ContinuousCapture.Run(options,delegate{lock(sync)return planSnapshot;},token,delegate(CaptureProgress p){lock(sync){if(generation==runGeneration)snapshot=p;}},frame=>QueueFrame(frame,runGeneration));}catch(OperationCanceledException){if(!token.IsCancellationRequested)throw;}return null;},delegate(object value){CaptureMessage="持续采样已停止 · 可缩放最后一轮波形 · 保存禁用";});
             }
             else
             {
@@ -766,7 +766,28 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         void RenderData(AnalysisResult result,bool preserve)
         {
-            displayedData=result;var time=new List<Curve>();var spectrum=new List<Curve>();var units=new HashSet<string>();foreach(AnalysisSeries series in result.Series){int c=series.Channel;if(c<0||c>=captureMask.Length||!captureMask[c]||!channelSettings[c].HasAnalysis)continue;string unit=String.IsNullOrWhiteSpace(series.Unit)?"1":series.Unit;units.Add(unit);string name=DisplayChannelName(series.Alias,c)+(unit=="1"?"":" / "+unit);if(series.Domain=="frequency"&&channelSettings[c].PsdEnabled){int skip=logX.Checked&&series.X.Length>0&&series.X[0]==0?1:0;spectrum.Add(new Curve(name,logX.Checked?series.X.Skip(skip).Select(Math.Log10).ToArray():series.X,linearY.Checked?series.Y.Skip(skip).Select(y=>Math.Pow(10,y/10)).ToArray():skip==0?series.Y:series.Y.Skip(skip).ToArray(),ChannelColor(c)));}else if(series.Domain=="time"&&channelSettings[c].TimeEnabled)time.Add(new Curve(name,series.X,series.Y,ChannelColor(c)));}
+            displayedData=result;
+            var time=new List<Curve>();
+            var spectrum=new List<Curve>();
+            var units=new HashSet<string>();
+            foreach(AnalysisSeries series in result.Series)
+            {
+                int c=series.Channel;
+                if(c<0 || c>=captureMask.Length || !captureMask[c] || !channelSettings[c].HasAnalysis)continue;
+                string unit=String.IsNullOrWhiteSpace(series.Unit)?"1":series.Unit;
+                units.Add(unit);
+                string name=DisplayChannelName(series.Alias,c)+(unit=="1"?"":" / "+unit);
+                if(series.Domain=="frequency" && channelSettings[c].PsdEnabled)
+                {
+                    int skip=logX.Checked && series.X.Length>0 && series.X[0]==0?1:0;
+                    var x=logX.Checked?series.X.Skip(skip).Select(Math.Log10).ToArray():series.X;
+                    var y=linearY.Checked?series.Y.Skip(skip).Select(db=>Math.Pow(10,db/10)).ToArray():
+                        skip==0?series.Y:series.Y.Skip(skip).ToArray();
+                    spectrum.Add(new Curve(name,x,y,ChannelColor(c)){Detail=series.Detail,LinearPower=linearY.Checked});
+                }
+                else if(series.Domain=="time" && channelSettings[c].TimeEnabled)
+                    time.Add(new Curve(name,series.X,series.Y,ChannelColor(c)){Detail=series.Detail});
+            }
             string shared=units.Count==1?new List<string>(units)[0]:"U（各通道见图例）";
             timePlot.SetCurves(time,"时间 / s","信号 / "+ChannelMetadata.UnitText(shared),"时域 · 各通道处理后"+(activeMode==2?" · 第 "+displayedCycle+" 轮":""),preserve);
             int band=channelSettings[editorChannel].PsdEnabled?editorChannel:Array.FindIndex(channelSettings,c=>c.PsdEnabled && captureMask[c.Channel]);
@@ -800,9 +821,45 @@ internal sealed class EditorCommitFilter : IMessageFilter
             lockPlot.SetCurves(curves,"时间 / s",index==3?"相位 / °":index==2?"相对目标频偏 / Hz":"交流等效峰值 / "+unit,
                 ChannelName(selected)+" · "+label,preserve);
         }
+        void QueueFrame(ContinuousFrame frame,long revision)
+        {
+            ContinuousFrame unused=frame;
+            lock(sync)
+            {
+                if(generation==revision)
+                {
+                    unused=pendingFrame;pendingFrame=frame;completed=frame.Cycle;
+                }
+            }
+            if(unused!=null)unused.Dispose();
+        }
+        void DiscardPendingFrame()
+        {
+            ContinuousFrame unused;
+            lock(sync){generation++;unused=pendingFrame;pendingFrame=null;}
+            if(unused!=null)unused.Dispose();
+        }
+        void ReleaseDisplayedFrame()
+        {
+            var old=displayedFrame;displayedFrame=null;
+            if(old!=null)old.Dispose();
+        }
         void ConsumeFrame()
         {
-            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})if(plot.IsInteracting)return;ContinuousFrame frame;lock(sync){frame=pendingFrame;pendingFrame=null;}if(frame==null||closing)return;continuousResults=frame.Results;displayedCycle=frame.Cycle;actualRate=frame.Session.Rate;AnalysisResult result;if(frame.Results.TryGetValue("data",out result))RenderData(result,true);if(frame.Results.TryGetValue("lockin",out result)){lastLock=result;RenderMeasurement("lockin",true);}else RenderToneStatistics(null);SessionMessage="持续采样 · 第 "+displayedCycle+" 轮 · "+frame.Session.SampleCount.ToString("N0")+" 扫描/通道 · 窗口 "+frame.CapturedSeconds.ToString("G6",Inv)+" s · 处理 "+frame.ProcessingSeconds.ToString("F3",Inv)+" s · 保存禁用";
+            foreach(SignalPlot plot in new[]{timePlot,frequencyPlot,lockPlot})if(plot.IsInteracting)return;
+            ContinuousFrame frame;
+            lock(sync){frame=pendingFrame;pendingFrame=null;}
+            if(frame==null)return;
+            if(closing){frame.Dispose();return;}
+            ReleaseDisplayedFrame();displayedFrame=frame;
+            continuousResults=frame.Results;displayedCycle=frame.Cycle;actualRate=frame.Session.Rate;
+            AnalysisResult result;
+            if(frame.Results.TryGetValue("data",out result))RenderData(result,true);
+            else if(displayedData!=null)
+            {
+                displayedData=null;timePlot.SetCurves(null,"","","等待采样");frequencyPlot.SetCurves(null,"","","等待采样");
+            }
+            if(frame.Results.TryGetValue("lockin",out result)){lastLock=result;RenderMeasurement("lockin",true);}else RenderToneStatistics(null);SessionMessage="持续采样 · 第 "+displayedCycle+" 轮 · "+frame.Session.SampleCount.ToString("N0")+" 扫描/通道 · 窗口 "+frame.CapturedSeconds.ToString("G6",Inv)+" s · 处理 "+frame.ProcessingSeconds.ToString("F3",Inv)+" s · 保存禁用";
         }
         void RefreshUi()
         {
@@ -811,7 +868,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             CaptureMessage=(continuous?(p.State??"").Replace("cycle ","第 ").Replace("/ acquiring","轮 · 采样").Replace("/ processing ","轮 · 处理 ").Replace("data","数据分析"):"采样中")+" · "+p.Samples.ToString("N0")+" 扫描/通道 · 实际 "+p.Rate.ToString("G9",Inv)+" S/s · 临时缓存 "+(p.Bytes/1048576.0).ToString("F1",Inv)+" MiB";
             if(seconds.Value>0)progress.Value=Math.Max(0,Math.Min(100,(int)(p.Elapsed/(double)seconds.Value*100)));
         }
-        void Stop(){analysisPending=saveAfterAnalysis=false;if(!busy)return;if(analyzing){preparedSignature="";automaticError="分析已停止，请修改设置重新分析。";}if(!closing&&activeMode==2)ConsumeFrame();lock(sync){generation++;pendingFrame=null;}if(cancel!=null)cancel.Cancel();}
+        void Stop(){analysisPending=saveAfterAnalysis=false;if(!busy)return;if(analyzing){preparedSignature="";automaticError="分析已停止，请修改设置重新分析。";}if(!closing&&activeMode==2)ConsumeFrame();DiscardPendingFrame();if(cancel!=null)cancel.Cancel();}
         void Work(Func<CancellationToken,object> work,Action<object> done)
         {
             if(busy)return;bool wasCapture=capturing,wasAnalysis=analyzing;busy=true;UpdateUi();var owner=new CancellationTokenSource();cancel=owner;
@@ -940,7 +997,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             catch(Exception e){Error(e);return true;}
             return base.ProcessCmdKey(ref message,keys);
         }
-        void OnClosing(object sender,FormClosingEventArgs e){if(busy){e.Cancel=true;closing=true;Stop();CaptureMessage="正在停止并清理磁盘临时数据……";return;}closing=true;timer.Stop();lock(sync){pendingFrame=null;planSnapshot=null;}results.Clear();continuousResults.Clear();displayedData=lastLock=null;try{workspace.Dispose();}catch(Exception error){System.Diagnostics.Trace.TraceError(error.ToString());}}
+        void OnClosing(object sender,FormClosingEventArgs e){if(busy){e.Cancel=true;closing=true;Stop();CaptureMessage="正在停止并清理磁盘临时数据……";return;}closing=true;timer.Stop();DiscardPendingFrame();ReleaseDisplayedFrame();lock(sync)planSnapshot=null;results.Clear();continuousResults.Clear();displayedData=lastLock=null;try{workspace.Dispose();}catch(Exception error){System.Diagnostics.Trace.TraceError(error.ToString());}}
     }
     public static class Gui
     {

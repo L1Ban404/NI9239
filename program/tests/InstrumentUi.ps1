@@ -152,6 +152,19 @@ public static class MeasureFixture
             (ReadField lockVisible).Checked=$true
             $window.GetType().GetMethod('ApplySession',36).Invoke($window,@($s,$false))
             WaitAnalysis
+            if(!$Baseline){
+                foreach($key in 'timePlot','frequencyPlot'){
+                    $chart=ReadField $key
+                    if(!(ReadField interactive $chart)){throw "No detail source for $key"}
+                    $null=PlotRectangle $chart
+                    $lane=ReadField detail $chart
+                    for($i=0;$i -lt 250 -and (ReadField Running $lane);$i++){
+                        [Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 10
+                    }
+                    if(!(ReadField Ready $lane)){throw "No viewport loaded for $key"}
+                }
+            }
             foreach($width in 1080,1420){
                 $height=if($width -eq 1080){680}else{960}
                 $window.Size=[Drawing.Size]::new($width*$scale,$height*$scale)
@@ -332,6 +345,27 @@ public static class MeasureFixture
                 WaitAnalysis
                 if([Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Uncalibrated record did not refresh'}
                 'PASS restore both calibrated and uncalibrated records, isolate new samples and reapply once'
+                (ReadField mode).SelectedIndex=1
+                $gen=[long](ReadField generation)
+                $queue=$window.GetType().GetMethod('QueueFrame',36)
+                $consume=$window.GetType().GetMethod('ConsumeFrame',36)
+                $roots=@()
+                foreach($cycle in 1,2,3,4){
+                    $frame=[Ni9239.ContinuousFrame]::new()
+                    $workspace=[Ni9239.ExperimentWorkspace]::new()
+                    $frame.GetType().GetField('ViewFiles',36).SetValue($frame,$workspace)
+                    $roots+=$workspace.RootDirectory
+                    $frame.Cycle=$cycle
+                    $frame.Session=$s
+                    $queue.Invoke($window,@($frame,$gen))
+                    if($cycle -eq 2 -or $cycle -eq 3){$consume.Invoke($window,@())}
+                }
+                if((Test-Path $roots[0]) -or (Test-Path $roots[1]) -or !(Test-Path $roots[2]) -or !(Test-Path $roots[3])){
+                    throw 'Incorrect continuous frame ownership'
+                }
+                (ReadField mode).SelectedIndex=0
+                if((Test-Path $roots[2]) -or (Test-Path $roots[3])){throw 'Stale continuous frame files'}
+                'PASS release superseded, displayed and pending continuous view files'
             }
             "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
         }finally{$window.Close();$window.Dispose()}

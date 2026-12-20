@@ -470,8 +470,75 @@ class Regression
         }
         finally{Directory.Delete(dir,true);}
     }
+    static void TestDetail()
+    {
+        using(var workspace=new ExperimentWorkspace())
+        {
+            const int rate=50000,n=3000000;
+            const long start=3000000000L;
+            var token=CancellationToken.None;
+            var session=new SessionInfo{Directory=workspace.CreateOutputRoot("signal"),Source="hardware",
+                FirstSampleIndex=start,Rate=rate,RateRequested=rate,ProcessingApplied=true,Format="bin",
+                SegmentBytes=4000064,EnabledChannels=new[]{true,false,false,true}};
+            Func<int,double> sample=i=>i==1548921?9:i==1548922?-8:Math.Sin(2*Math.PI*50*i/rate);
+            using(var writer=new SessionWriter(session))
+                for(int pos=0;pos<n;pos+=4096)
+                {
+                    int take=Math.Min(4096,n-pos);
+                    var b=new SampleBlock{Data=new double[4*take],Count=take,Rate=rate,StartIndex=start+pos};
+                    for(int i=0;i<take;i++){b.Data[i*4]=.1;b.Data[i*4+3]=sample(i+pos);}
+                    writer.Write(b);
+                }
+            var option=new AnalysisOptions{Interactive=true,Kind="data",ChannelSettings=new[]{
+                new ChannelProcessingOptions{Channel=3,TimeEnabled=true}}};
+            var result=AnalysisEngine.Run(session,option,workspace.CreateOutputRoot("detail"),token);
+            var preview=result.Series.Single();
+            var src=preview.Detail;
+            double t=(start+1500000)/(double)rate;
+            Check(preview.X.Length<=4096 && preview.X[0]==start/(double)rate && preview.X.Last()==(start+n-1)/(double)rate,
+                "overview preserves first and last with 64-bit sample indices");
+            foreach(int width in new[]{200,1100,1920,4096})
+            {
+                var view=src.Window(t-30,t+30,width,false,false,token);
+                Check(view.X.Length<width*9 && view.Y.Max()==9 && view.Y.Min()==-8 &&
+                    view.X.Zip(view.X.Skip(1),(a,b)=>a<b).All(v=>v) &&
+                    view.Y.Select((v,i)=>v==sample((int)(Math.Round(view.X[i]*rate)-start))).All(v=>v),
+                    "ordered M4 extrema including adjacent opposite spikes at "+width+" px");
+            }
+            var fine=src.Window(t-.01,t+.01,1500,false,false,token);
+            Check(fine.Exact && fine.X.Count(x=>x>=t-.01 && x<t+.01)==1000 &&
+                fine.X.Select((x,i)=>Math.Round(x*rate)==Math.Round(fine.X[0]*rate)+i &&
+                    fine.Y[i]==sample((int)(Math.Round(x*rate)-start))).All(v=>v),
+                "20 ms restores all 1000 samples across a segment boundary");
+            double x0,y0;long index;
+            Check(src.Nearest(t+17.1/rate,false,false,out x0,out y0,out index) &&
+                index==start+1500017 && y0==sample(1500017),"pointer reads actual ai3 sample, not overview");
+            option.StartSeconds=29.999;option.EndSeconds=30.002;
+            var limited=AnalysisEngine.Run(session,option,workspace.CreateOutputRoot("selection"),token).Series.Single().Detail;
+            var cut=limited.Window(t-1,t+1,1000,false,false,token);
+            Check(cut.X.First()>=t-.001-1e-9 && cut.X.Last()<t+.002 &&
+                !limited.Nearest(t+.01,false,false,out x0,out y0,out index),"detail clipped to analysis interval");
+            try{src.Window(t,t+1,2000,false,false,new CancellationToken(true));throw new Exception("cancelled viewport accepted");}
+            catch(OperationCanceledException){}
+            TraceSource spectrum;
+            using(var builder=new TraceBuilder(workspace.CreateOutputRoot("freq"),null,0,0,50000,5000000))
+            {
+                for(int k=0;k<=200000;k++)builder.AddPower(k*.01,k==132456?17:k*.002);
+                spectrum=builder.Finish();
+            }
+            var bins=spectrum.Window(1324,1325,1400,false,true,token);
+            Check(bins.Exact && bins.X.Count(v=>v>=1324 && v<1325)==100 && bins.Y[Array.IndexOf(bins.X,1324.56)]==17,
+                "linear spectrum restores original bins and power");
+            var log=spectrum.Window(-3,Math.Log10(2000),750,true,false,token);
+            Check(log.X.First()==-2 && log.X.Last()==Math.Log10(2000) && log.X.Length<10000 &&
+                log.X.Zip(log.X.Skip(1),(a,b)=>a<b).All(v=>v) &&
+                spectrum.Nearest(Math.Log10(1324.561),true,false,out x0,out y0,out index) &&
+                index==132456 && y0==10*Math.Log10(17),"log spectrum skips DC and probes original bins");
+        }
+    }
     static void Run(string[] args)
     {
+        TestDetail();
         TestSineCalibration();
         TestIndependentWindows();
         TestCycles();
@@ -561,7 +628,7 @@ class Regression
             var channel=new ChannelProcessingOptions{Channel=0,PsdEnabled=true,SpectrumMode=spectrumMode,TargetHz=2};
             var mixed=new AnalysisOptions{Kind="data",StartSeconds=.003,EndSeconds=1.913,ChannelSettings=new[]{channel}};
             var a=AnalysisEngine.Run(source,mixed,Path.Combine(root,spectrumMode+"-stream"),token);
-            channel.StatsEnabled=channel.TimeEnabled=true;
+            mixed.Interactive=true;channel.StatsEnabled=channel.TimeEnabled=true;
             var b=AnalysisEngine.Run(source,mixed,Path.Combine(root,spectrumMode+"-cache"),token);
             Check(File.ReadAllBytes(a.OutputFiles.First(f=>f.EndsWith("spectrum.csv"))).SequenceEqual(
                   File.ReadAllBytes(b.OutputFiles.First(f=>f.EndsWith("spectrum.csv")))),"cached spectrum vs streaming "+spectrumMode);

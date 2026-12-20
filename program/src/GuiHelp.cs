@@ -85,7 +85,7 @@ namespace Ni9239
         internal void BindPlot(SignalPlot plot)
         {
             menus.Add(plot.NavigationMenu);
-            Bind(plot,()=> (plot.Thumbnail?"单击切换为主图。":"")+"滚轮缩放，左键框选，右键拖动平移，双击复位。游标读取绘图点，长记录可能为概览。");
+            Bind(plot,()=> (plot.Thumbnail?"单击切换为主图。":"")+"滚轮缩放，左键框选，右键拖动平移，双击复位。"+(plot.HasDetails?"放大自动显示细节，游标读取真实数据点。":"游标读取绘图点。"));
         }
 
         string Describe(Control control)
