@@ -42,7 +42,8 @@ namespace Ni9239
         private double configuredXMinimum, configuredXMaximum;
         private double appliedZoom = 1, appliedPan;
         private readonly List<Viewport> history = new List<Viewport>();
-        private readonly ContextMenuStrip navigationMenu = new ContextMenuStrip();
+        private readonly ContextMenuStrip navigationMenu = new ContextMenuStrip { ShowItemToolTips=false };
+        internal ContextMenuStrip NavigationMenu { get { return navigationMenu; } }
         private readonly ToolStripMenuItem previousItem = new ToolStripMenuItem("上一视图  Backspace");
         private enum DragKind { None, Rectangle, Pan }
         private DragKind drag;

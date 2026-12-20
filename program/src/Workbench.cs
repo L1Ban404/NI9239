@@ -26,6 +26,7 @@ namespace Ni9239
             content.Visible=open;
             Button header=Button("",delegate{content.Visible=!content.Visible;});
             header.Margin=new Padding(3,3,3,1);header.AutoSize=false;header.Width=302;header.Height=32;header.MinimumSize=Size.Empty;header.Padding=new Padding(8,0,0,0);header.TextAlign=ContentAlignment.MiddleLeft;
+            help.Bind(header,()=>(content.Visible?"收起":"展开")+title+"设置，保留当前参数。");
             header.Text=(open?"−  ":"＋  ")+title;
             content.VisibleChanged+=delegate{header.Text=(content.Visible?"−  ":"＋  ")+title;};
             rail.Controls.Add(header);rail.Controls.Add(content);
@@ -39,7 +40,6 @@ namespace Ni9239
             input.SetFlowBreak(stats,true);
             freq.Controls.Add(psd);
             psd.Margin=new Padding(3,4,8,4);
-            tips.SetToolTip(psd,"在通道与输入中选择要设置的通道。");
             frequencyMin.Increment=frequencyMax.Increment=.001m;
             method.Items.AddRange(new object[]{"全记录 · 高分辨率","Welch · 目标间隔","原采样率 · 点数"});
             method.SelectedIndex=0;
@@ -81,7 +81,8 @@ namespace Ni9239
                 Value(row,"segments")+" 段  ·  "+Value(row,"effectiveRateHz")+" S/s";
             if(row.ContainsKey("spectrumError"))text=Value(row,"spectrumError")+"  ·  "+text;
             dataStatus.Text=text;
-            tips.SetToolTip(dataStatus,text+"  ·  "+Value(row,"fftSize")+" 点");
+            string points=Value(row,"fftSize");
+            help.Bind(dataStatus,()=>dataStatus.Text==text && points!="—"?text+"  ·  "+points+" 点":dataStatus.Text);
         }
         void ZoomBand()
         {
@@ -140,6 +141,7 @@ namespace Ni9239
                 if(lastLock!=null)RenderToneTable(lastLock);
             });
             details.Name="toneDiagnostics";
+            help.Bind(details,()=>showDiagnostics?"收起诊断信息，保留主要测量值。":"展开完整警告、噪声和稳定性等诊断信息。");
             details.Padding=Padding.Empty;
             details.MinimumSize=Size.Empty;
             details.AutoSize=false;
@@ -161,8 +163,6 @@ namespace Ni9239
         DataGridViewRow AddResult(string label,string value)
         {
             var row=toneTable.Rows[toneTable.Rows.Add(label,value)];
-            row.Cells[0].ToolTipText=label;
-            row.Cells[1].ToolTipText=value;
             return row;
         }
 
@@ -195,6 +195,7 @@ namespace Ni9239
                         state=="测量无效"?Color.Firebrick:Color.FromArgb(152,84,0);
                     if(error)
                     {
+                        heading.Tag=Value(row,"error");
                         var reason=AddResult("原因",Value(row,"error"));
                         reason.Cells[1].Style.WrapMode=DataGridViewTriState.True;
                         reason.Height=reason.GetPreferredHeight(reason.Index,DataGridViewAutoSizeRowMode.AllCells,true);
@@ -204,7 +205,8 @@ namespace Ni9239
                     bool hasFit=mode=="power"||mode=="search"||mode=="external";
                     Action<string,string,string> add=delegate(string label,string key,string suffix){
                         string v=key=="fitHz"||key=="nominalFrequencyHz"?Value(row,key):BriefNumber(row,key);
-                        AddResult(label,v=="—"?v:v+" "+suffix);
+                        var metric=AddResult(label,v=="—"?v:v+" "+suffix);
+                        if(v!="—")metric.Cells[1].Tag=(FullValue(row[key])+" "+suffix).TrimEnd();
                     };
                     add("有效值 RMS","rms",unit);
                     var primary=toneTable.Rows[toneTable.Rows.Count-1].Cells[1];
@@ -217,12 +219,13 @@ namespace Ni9239
                     string hint=u=="—"?"需要至少六个有效噪声估计段和正的有效值。":
                         "有效值的随机标准不确定度（k=1），不含仪器校准、时钟偏差及选错峰的影响。";
                     if(!detected)hint+=" 当前结果仅供参考。";
-                    uncertainty.Cells[0].ToolTipText=hint;
-                    uncertainty.Cells[1].ToolTipText=uncertainty.Cells[1].Value+" · "+hint;
+                    uncertainty.Tag=hint;
+                    if(u!="—")uncertainty.Cells[1].Tag="± "+FullValue(estimate)+" "+unit;
                     add(hasFit?(detected?"拟合频率":"候选频率"):"目标频率",hasFit?"fitHz":"nominalFrequencyHz","Hz");
                     if(mode!="power")add("相位","phaseDegrees","°");
                     string warning=Value(row,"warning");
-                    if(!String.IsNullOrWhiteSpace(warning)&&warning!="—")heading.Cells[1].ToolTipText=warning;
+                    if(!String.IsNullOrWhiteSpace(warning)&&warning!="—")
+                        heading.Tag=(showDiagnostics?"完整警告见下方提示行。":"点击“显示详情”查看完整警告。")+warning;
                     if(!showDiagnostics)continue;
                     if(!String.IsNullOrWhiteSpace(warning)&&warning!="—")
                     {
@@ -264,14 +267,15 @@ namespace Ni9239
         void BuildWorkbench()
         {
             ConfigureStatistics(); statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
-            dataStatus.Dock=DockStyle.Top;dataStatus.AutoSize=false;dataStatus.Height=29;dataStatus.AutoEllipsis=true;
+            dataStatus.Dock=DockStyle.Top;dataStatus.AutoSize=false;dataStatus.Height=29;dataStatus.AutoEllipsis=false;
             var frequencyArea=new Panel();
             var refine=Button("精算当前视野",ZoomBand);refine.AutoSize=false;refine.MinimumSize=Size.Empty;
             refine.Padding=Padding.Empty;refine.Size=new Size(132,28);refine.Location=new Point(120,1);
             frequencyArea.Controls.Add(refine);dataControls.Add(refine);
             frequencyArea.Resize+=delegate{refine.Left=Math.Max(120,frequencyArea.ClientSize.Width-214);};
             refine.Left=120;refine.BringToFront();
-            tips.SetToolTip(refine,"框选后，将当前通道切换到全记录模式，并按可视频带计算和导出。");
+            help.Bind(refine,()=>!psd.Checked || frequencyPlot.Curves.Count==0?"请先启用当前通道的频谱并取得数据。":
+                "将当前通道切换到全记录模式，按图中可见频带重新计算和导出。");
             frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
             var lockArea=new Panel();
             lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);
@@ -283,6 +287,7 @@ namespace Ni9239
                 zoom.Padding=Padding.Empty;zoom.MinimumSize=Size.Empty;zoom.AutoSize=false;zoom.Size=new Size(66,28);zoom.Anchor=AnchorStyles.Right|AnchorStyles.Top;
                 pane.Padding=new Padding(0,30,0,0);pane.BackColor=Color.White;pane.Controls.Add(zoom);zoom.Location=new Point(pane.ClientSize.Width-72,1);zoom.BringToFront();
                 zoom.Tag="zoom";
+                help.Bind(zoom,()=>expanded==index?"恢复多图布局。":"单独放大此面板，再点还原可恢复布局。");
                 if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","精密单频测量","数学统计 · 整周期"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
             }
             canvas.Controls.Add(stack); canvas.Resize+=delegate{SizeStack();};workbench.Controls.Add(canvas);workbench.Controls.Add(rail);
