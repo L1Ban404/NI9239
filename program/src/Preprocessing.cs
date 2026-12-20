@@ -85,7 +85,6 @@ namespace Ni9239
             if(profile!=null)
             {
                 profile.Validate();
-                if(!profile.Matches(source))throw new ArgumentException("校准配置与当前设备不匹配，请重新校准。");
                 rate*=profile.RateFactor;
                 gains=new double[4];
                 for(int c=0;c<4;c++)gains[c]=profile.Inputs[c]==null?1:profile.Inputs[c].Gain;

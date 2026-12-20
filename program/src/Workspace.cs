@@ -137,27 +137,63 @@ namespace Ni9239
             return value;
         }
 
-        public static string Save(SessionInfo session, string format, string destinationRoot,
-            IDictionary<string, AnalysisOptions> configurations, object acquisitionConfiguration,
-            IDictionary<string, AnalysisResult> results, IDictionary<string, string> attachments,
-            CancellationToken cancel, Action<CaptureProgress> progress, Func<string[],bool> confirm = null)
+        internal const int Version = 3;
+
+        internal sealed class Record
         {
-            if (session == null || session.ProcessingApplied)
-                return SavePrepared(session, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress, confirm);
-            AnalysisOptions processing;
-            if (configurations == null || !configurations.TryGetValue("data", out processing) || processing == null)
-                processing = new AnalysisOptions { Kind = "data" };
-            using (ExperimentWorkspace workspace = new ExperimentWorkspace())
+            public SessionInfo Raw;
+            public AnalysisOptions Data, Tone;
+        }
+
+        // Only the GUI record format pairs raw data with the exact analysis snapshot.
+        // The acquisition engine also reads unpaired temporary hardware sessions.
+        internal static Record Open(string path, CancellationToken token)
+        {
+            string dir = Directory.Exists(path) ? path : Path.GetDirectoryName(Path.GetFullPath(path));
+            var json = Json();
+            var header = json.Deserialize<SessionInfo>(File.ReadAllText(Path.Combine(dir,"session.json")));
+            if (header == null || header.SchemaVersion != Version || header.ProcessingApplied)
+                throw new InvalidDataException("不支持旧版记录，请选择含原始电压的新版记录。");
+            Guid id;
+            if (!Guid.TryParseExact(header.RecordId,"N",out id) || !File.Exists(Path.Combine(dir,"config.json")))
+                throw new InvalidDataException("记录不完整，请将配套的 config.json 和波形放在同一目录。");
+            var config = json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(dir,"config.json")));
+            object version, key, analyses;
+            if (config == null || !config.TryGetValue("schemaVersion",out version) || Convert.ToInt32(version)!=Version ||
+                !config.TryGetValue("recordId",out key) || (string)key != header.RecordId ||
+                !config.TryGetValue("analyses",out analyses))
+                throw new InvalidDataException("记录与分析配置不匹配。");
+            var options = json.Deserialize<Dictionary<string,AnalysisOptions>>(json.Serialize(analyses));
+            AnalysisOptions data, tone;
+            if (options == null || !options.TryGetValue("data",out data) || data == null ||
+                !options.TryGetValue("lockin",out tone) || tone == null)
+                throw new InvalidDataException("记录缺少分析设置。");
+            if (data.Calibration != null) data.Calibration.Validate();
+            tone.Calibration = data.Calibration;
+            var raw = SessionIO.Load(dir,token);
+            if (raw.RecordId != header.RecordId || raw.ProcessingApplied || SessionIO.ChannelCount(raw)!=4)
+                throw new InvalidDataException("记录的原始采样信息无效。");
+            var definitions = VirtualChannelProgram.CopyDefinitions(data.VirtualChannels);
+            VirtualChannelProgram.Validate(definitions,raw.EnabledChannels);
+            int count = 4 + definitions.Length;
+            var seen = new HashSet<int>();
+            foreach (var c in data.ChannelSettings ?? new ChannelProcessingOptions[0])
             {
-                if (progress != null) progress(new CaptureProgress { State = "preparing_processed_data", Samples = 0, Rate = session.Rate });
-                SessionInfo prepared = SignalProcessing.Prepare(session, processing, workspace.CreateOutputRoot("processed"), cancel);
-                return SavePrepared(prepared, format, destinationRoot, configurations, acquisitionConfiguration, results, attachments, cancel, progress, confirm);
+                if (c==null || c.Channel<0 || c.Channel>=count || !seen.Add(c.Channel))
+                    throw new InvalidDataException("记录中的通道配置无效。");
+                ChannelMetadata.NormalizeAlias(c.Alias,c.Channel);
+                ChannelMetadata.NormalizeUnit(c.Unit);
             }
+            seen.Clear();
+            foreach (var c in tone.MeasurementChannels ?? new MeasurementChannelOptions[0])
+                if (c==null || c.Channel<0 || c.Channel>=count || !seen.Add(c.Channel))
+                    throw new InvalidDataException("记录中的单频测量配置无效。");
+            return new Record {Raw=raw,Data=data,Tone=tone};
         }
 
         // Merge only at save time. The time-domain result can be reused after
         // a single-frequency edit, so its cached CSV must remain unchanged.
-        private static void AppendToneStatistics(string path,Dictionary<string,object> summaries,SessionInfo session)
+        private static void AppendToneStatistics(string path,Dictionary<string,object> summaries,AnalysisOptions data)
         {
             object value;
             if(!summaries.TryGetValue("lockin",out value))return;
@@ -176,7 +212,7 @@ namespace Ni9239
             {
                 if(!Convert.ToBoolean(row["enabled"],Inv))continue;
                 int c=Convert.ToInt32(row["channel"],Inv);
-                string channel=SessionIO.ChannelLabel(session,c);
+                string channel=ChannelMetadata.Identity(c);
                 Func<string,string> number=key=>row.ContainsKey(key) && row[key]!=null?
                     AnalysisEngine.Number(Convert.ToDouble(row[key],Inv)):"";
                 string method=row.ContainsKey("method")?Convert.ToString(row["method"],Inv):"";
@@ -185,23 +221,23 @@ namespace Ni9239
                     number("phaseDegrees"),number("peak"),ChannelMetadata.CsvText(method),ChannelMetadata.CsvText(status)});
                 if(rows.ContainsKey(channel))continue;
                 var cells=new string[names.Length];cells[0]=channel;
-                cells[Array.IndexOf(names,"unit")]=ChannelMetadata.CsvText(ChannelMetadata.Unit(session,c));
-                cells[Array.IndexOf(names,"alias")]=ChannelMetadata.CsvText(ChannelMetadata.Name(session,c));
+                cells[Array.IndexOf(names,"unit")]=ChannelMetadata.CsvText(ChannelMetadata.Unit(data.ChannelSettings,c));
+                cells[Array.IndexOf(names,"alias")]=ChannelMetadata.CsvText(ChannelMetadata.Name(data.ChannelSettings,c));
                 rows.Add(channel,String.Join(",",cells));
             }
             if(extra.Count==0)return;
             using(var output=new StreamWriter(path,false,new UTF8Encoding(true)))
             {
                 output.WriteLine(header+",tone_frequency_Hz,tone_phase_deg,tone_equivalent_peak,tone_method,tone_quality");
-                for(int c=0;c<SessionIO.ChannelCount(session);c++)
+                for(int c=0;c<4+(data.VirtualChannels==null?0:data.VirtualChannels.Length);c++)
                 {
-                    string name=SessionIO.ChannelLabel(session,c);
+                    string name=ChannelMetadata.Identity(c);
                     if(rows.ContainsKey(name))output.WriteLine(rows[name]+","+(extra.ContainsKey(name)?extra[name]:",,,,"));
                 }
             }
         }
 
-        private static string SavePrepared(SessionInfo session, string format, string destinationRoot,
+        public static string Save(SessionInfo session, string format, string destinationRoot,
             IDictionary<string, AnalysisOptions> configurations, object acquisitionConfiguration,
             IDictionary<string, AnalysisResult> results, IDictionary<string, string> attachments,
             CancellationToken cancel, Action<CaptureProgress> progress, Func<string[],bool> confirm = null)
@@ -210,13 +246,24 @@ namespace Ni9239
             string destination = Path.GetFullPath(destinationRoot);
             if (ExperimentWorkspace.IsScratchPath(destination)) throw new ArgumentException("请选择临时工作目录以外的正式保存位置。");
             format = (format ?? "csv").ToLowerInvariant();
-            if (format != "csv" && format != "bin") throw new ArgumentException("处理数据保存格式必须为 csv 或 bin。");
+            if (format != "csv" && format != "bin") throw new ArgumentException("原始数据保存格式必须为 csv 或 bin。");
             if (session != null && (session.Source != "hardware" || (session.Mode != "short" && session.Mode != "long")))
                 throw new InvalidDataException("仅支持真实硬件的 short/long 会话。");
             if (session != null && (!Finite(session.Rate) || session.Rate <= 0 || session.SampleCount < 0 ||
                 session.FirstSampleIndex < 0 || session.ChannelNames == null || session.ChannelNames.Length < 4 || session.ChannelNames.Length > 4 + VirtualChannelProgram.MaximumFunctions ||
                 session.DataFiles == null || session.SegmentBytes < 128)) throw new InvalidDataException("采集会话的采样率、样本数量或文件信息无效。");
-            if (session != null) SessionIO.NormalizeSessionChannels(session);
+            if (session != null)
+            {
+                if(session.ProcessingApplied || SessionIO.ChannelCount(session)!=4)
+                    throw new InvalidDataException("保存记录需要原始物理通道电压。");
+                SessionIO.NormalizeSessionChannels(session);
+            }
+            if(session==null && File.Exists(Path.Combine(destination,"session.json")))
+                throw new IOException("该目录已有测量记录，请选择其他目录保存独立配置。");
+            var configs = new Dictionary<string,AnalysisOptions>(configurations ?? new Dictionary<string,AnalysisOptions>());
+            if(!configs.ContainsKey("data")) configs["data"]=new AnalysisOptions{Kind="data"};
+            if(!configs.ContainsKey("lockin")) configs["lockin"]=new AnalysisOptions{Kind="lockin",MeasurementChannels=new MeasurementChannelOptions[0]};
+            if(configs["data"].Calibration!=null)configs["data"].Calibration.Validate();
             cancel.ThrowIfCancellationRequested();
 
             Directory.CreateDirectory(destination);
@@ -238,6 +285,8 @@ namespace Ni9239
                         saved.DataFiles[i]=name; saved.Segments[i].File=name;
                     }
                     saved.Directory=destination;
+                    saved.SchemaVersion=Version;
+                    saved.RecordId=Guid.NewGuid().ToString("N");
                     WriteJson(Path.Combine(stage,"session.json"),saved);
                 }
                 var summaries=new Dictionary<string,object>();
@@ -269,10 +318,10 @@ namespace Ni9239
                         }
                     }
                 }
-                if(saved!=null)AppendToneStatistics(Path.Combine(stage,"statistics.csv"),summaries,saved);
+                if(saved!=null)AppendToneStatistics(Path.Combine(stage,"statistics.csv"),summaries,configs["data"]);
                 if(saved!=null && attachments!=null)foreach(var image in attachments)
                     CopyFile(image.Value,Path.Combine(stage,SafeFileName(image.Key)),cancel,state);
-                WriteJson(Path.Combine(stage,"config.json"),new {schemaVersion=2,acquisition=acquisitionConfiguration,analyses=configurations,summaries=summaries});
+                WriteJson(Path.Combine(stage,"config.json"),new {schemaVersion=Version,recordId=saved==null?null:saved.RecordId,acquisition=acquisitionConfiguration,analyses=configs,summaries=summaries});
                 var paths=Directory.GetFiles(stage).OrderBy(p=>Path.GetFileName(p)=="session.json").ToArray();
                 var conflicts=paths.Select(p=>Path.Combine(destination,Path.GetFileName(p))).Where(File.Exists).ToArray();
                 if(conflicts.Length>0 && (confirm==null||!confirm(conflicts)))throw new OperationCanceledException("已取消覆盖。");
@@ -313,7 +362,7 @@ namespace Ni9239
         {
             Directory.CreateDirectory(directory);
             var warnings = new List<string>(source.Warnings ?? new string[0]);
-            if (source.State != "completed") warnings.Add("源采集状态为 " + source.State + "；本文件仅确认已有完整样本已处理并保存。源错误：" + source.Error);
+            if (source.State != "completed") warnings.Add("源采集状态为 " + source.State + "；本文件仅确认已有完整样本已保存。源错误：" + source.Error);
             var output = new SessionInfo {
                 Directory = directory, Mode = source.Mode, Source = source.Source, Format = format,
                 Device = source.Device, Product = source.Product, Serial = source.Serial,
@@ -326,15 +375,15 @@ namespace Ni9239
             try
             {
                 writer = new SessionWriter(output);
-                progress.Report("saving_processed_data", true);
+                progress.Report("saving_raw_data", true);
                 foreach (SampleBlock block in SessionIO.Read(source, cancel))
                 {
                     cancel.ThrowIfCancellationRequested();
                     writer.Write(block);
                     progress.Samples = output.SampleCount; progress.Bytes = writer.BytesWritten;
-                    progress.Report("saving_processed_data", false);
+                    progress.Report("saving_raw_data", false);
                 }
-                if (output.SampleCount != source.SampleCount) throw new InvalidDataException("保存的处理样本数量与采集会话不一致。");
+                if (output.SampleCount != source.SampleCount) throw new InvalidDataException("保存的原始样本数量与采集会话不一致。");
                 cancel.ThrowIfCancellationRequested();
                 output.State = "completed";
             }

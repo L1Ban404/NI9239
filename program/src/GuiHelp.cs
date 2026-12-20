@@ -169,10 +169,6 @@ namespace Ni9239
         {
             if(control==stop)return "当前没有运行中的任务。开始采样或分析后可停止。";
             if(control==save && activeMode==2)return "持续采样无法保存。请切换到单次采样后重新采集。";
-            if(lastSession!=null && lastSession.ProcessingApplied &&
-                (control==coupling || control==filter || control==cutoff || control==highCutoff || control==notchQ ||
-                 control==addFunction || control==editFunction || control==virtualSelector || control==virtualActive))
-                return "这份记录已处理，函数和预处理已固定。打开原始记录后可修改。";
             if(busy && !continuous && !analyzing)return "任务运行中。请等待完成或停止当前任务后再操作。";
             if(measurementControls.Contains(control) && !lockVisible.Checked)return "请先在精密单频测量中启用当前通道。";
             if(control==referenceChannel && referenceChannel.Items.Count==0)return "没有其他参考通道。请先开启另一条同频输入通道。";
@@ -187,7 +183,7 @@ namespace Ni9239
             if(analyzing || analysisPending)return "点击后，程序会等分析完成再保存。";
             if(automaticError.Length>0)return "请修正处理参数后再保存。"+automaticError;
             if(lastSession==null)return "尚无采样记录，仅保存当前配置。";
-            return "保存处理后的波形（"+format.Text+"）、分析结果和配置。";
+            return "保存原始电压（"+format.Text+"）、分析结果和配置。";
         }
 
         void ConfigureHelp(Button open)
@@ -209,7 +205,7 @@ namespace Ni9239
                 (activeMode==2?"开始循环采样，直到手动停止。":"按设定时长采集一次。")+"新采样会清除当前临时记录。");
             help.Bind(stop,()=>analyzing?"取消当前自动分析。":continuous?"停止循环采样。":"请求停止当前任务。");
             help.Bind(save,SaveHelp);
-            help.Bind(open,"打开已保存的记录，替换当前临时记录。Ctrl+L 加载配置，Ctrl+Shift+R 重置分析。");
+            help.Bind(open,"打开记录并恢复保存时的校准和分析配置。Ctrl+L 加载配置，Ctrl+Shift+R 重置分析。");
             help.Bind(addFunction,()=>virtualDefinitions.Count>=VirtualChannelProgram.MaximumFunctions?
                 "函数通道已达上限，请编辑现有函数。":"用采集通道或已开启的函数创建计算通道。");
             help.Bind(editFunction,()=>"编辑 "+virtualSelector.Text+" 的表达式和启用状态。");
@@ -220,7 +216,7 @@ namespace Ni9239
             help.Bind(visible,()=>(visible.Checked?"隐藏 ":"显示 ")+ChannelName(editorChannel)+" 的时域波形。");
             help.Bind(stats,()=>(stats.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的统计。无可靠周期时按所选区间计算。");
             help.Bind(channelAlias,"设置图例、表格和导出数据中的通道名称。");
-            help.Bind(coupling,()=>coupling.SelectedIndex==1?"交流耦合先减去整窗均值，再滤波。测量和保存均使用处理后的信号。":"直流耦合保留偏置。要测原始直流均值，请同时关闭滤波。");
+            help.Bind(coupling,()=>coupling.SelectedIndex==1?"交流耦合先减去整窗均值，再滤波。原始电压照常保存。":"直流耦合保留偏置。要测原始直流均值，请同时关闭滤波。");
             help.Bind(filter,()=>new[]{"保留耦合后的信号，不做滤波。","衰减截止频率以上的信号。","衰减截止频率以下的信号。","保留上下限之间的频带。","抑制中心频率附近的窄带干扰。"}[Math.Max(0,filter.SelectedIndex)]);
             help.Bind(cutoff,()=>filter.SelectedIndex==4?"设置要抑制的干扰中心频率。":filter.SelectedIndex==3?"设置带通下限，应小于上限。":"设置高通或低通滤波的截止频率。");
             help.Bind(highCutoff,"设置带通上限，应高于下限且低于采样率的一半。");

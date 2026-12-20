@@ -340,6 +340,34 @@ class Regression
             Check(Math.Abs((double)r["peak"]-.01)<1e-6,"90M samples "+timer.Elapsed+" peak working set "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64);
         }
     }
+    static void TestIndependentWindows()
+    {
+        var rng=new Random(9239);
+        foreach(double hz in new[]{.5,49.73,1000,17000})
+        {
+            int pass=0;
+            var plan=CalibrationRun.Plan("sim",3,hz,1.5);
+            var run=new CalibrationRun();
+            Func<CaptureOptions,CancellationToken,SessionInfo> acquire=(options,token)=>{
+                pass++;
+                var sample=new SessionInfo{Directory=options.OutputDirectory,Source="hardware",Device="sim",
+                    Rate=options.Rate,RateRequested=options.Rate,State="completed",Format="bin",
+                    EnabledChannels=options.EnabledChannels};
+                int n=(int)Math.Ceiling(options.Seconds*options.Rate);
+                var block=new SampleBlock{Count=n,Stride=4,Data=new double[4*n],Rate=options.Rate};
+                double phase=rng.NextDouble()*2*Math.PI;
+                for(int i=0;i<n;i++)
+                    block.Data[4*i+3]=.35+1.47*Math.Sin(phase+2*Math.PI*hz*1.00005*i/options.Rate)+.0008*(rng.NextDouble()-.5);
+                using(var writer=new SessionWriter(sample))writer.Write(block);
+                return sample;
+            };
+            var fit=run.Run(plan,3,hz,1.5,CancellationToken.None,acquire,(i,m,l)=>{});
+            Check(pass>=4 && Math.Abs(fit.RateFactor*1.00005-1)<.00001 &&
+                Math.Abs(fit.Gain*1.47/1.5-1)<.0001 && !Directory.Exists(plan.OutputDirectory),
+                "ai3 independent noisy windows with DC bias, "+hz+" Hz, "+pass+" batches");
+        }
+    }
+
     static void TestSineCalibration()
     {
         string dir=Path.Combine(Path.GetTempPath(),"ni-reference-"+Guid.NewGuid().ToString("N"));
@@ -361,14 +389,49 @@ class Regression
             var r=AnalysisEngine.CalibrateSine(raw,0,.03,2.23,100,1,raw.Rate,token);
             Check(Math.Abs(r.MeasuredHz-100.02)<1e-6 && Math.Abs(r.MeasuredPeakV-.98)<1e-8,
                 "sine calibration ignores bias, measured "+r.MeasuredHz+" Hz, "+r.MeasuredPeakV+" V");
-            var cal=new CalibrationProfile{DeviceKey=CalibrationProfile.Key(raw)}.With(0,r);
-            Check(cal.With(0,null)==null && !cal.Matches(new SessionInfo{Serial="different"}),"clear and device isolation");
+            var cal=new CalibrationProfile().With(0,r);
+            Check(cal.With(0,null)==null && cal.With(1,r).Inputs[0]==r,"clear and independent channel gain");
             foreach(int c in new[]{0,1,2,3})
             {
                 try{AnalysisEngine.CalibrateSine(raw,c,0,0,50,1,5000,token);throw new Exception("invalid reference accepted");}
                 catch(ArgumentException){}
             }
             Check(true,"reject wrong frequency, DC, clipping and square wave");
+            var store=Path.Combine(dir,"global.json");
+            CalibrationStore.Save(store,cal.With(3,r));
+            var restored=CalibrationStore.Load(store);
+            Check(restored.ClockChannel==3 && restored.Inputs[0].Gain==cal.Inputs[0].Gain,"global settings survive reload");
+            CalibrationStore.Save(store,null);
+            Check(CalibrationStore.Load(store)==null,"global reset survives reload");
+            var plan=CalibrationRun.Plan("fixture",0,100,1);
+            Check(plan.EnabledChannels.SequenceEqual(new[]{true,false,false,false}) &&
+                CalibrationRun.Plan("fixture",3,.1,1).Seconds==80,"dedicated acquisition mask and low frequency duration");
+            raw.State="completed";
+            int captures=0,losses=0;
+            var run=new CalibrationRun();
+            var verified=run.Run(plan,0,100,1,token,(o,t)=>{captures++;return raw;},(i,state,series)=>{
+                if(series==null)return;
+                if(series.Length<10 || series.First()<=series.Last() || series.Last()>1e-8)throw new Exception("bad loss");
+                losses++;
+            });
+            Check(captures==4 && losses==4 && Math.Abs(verified.Gain-1/.98)<1e-8,"three separate estimates and validation, actual loss");
+            var bad=new SineReference{KnownHz=100,MeasuredHz=100.02,KnownPeakV=1,MeasuredPeakV=1,FitFraction=.99999,Samples=1000};
+            run=new CalibrationRun();
+            for(int i=0;i<3;i++)run.Accept(r,5000);
+            Check(run.Verifying && run.Accept(bad,5000)==null && run.Count==0,"fresh validation rejects a shifted amplitude");
+            for(int i=0;i<12;i++)run.Accept(i%2==0?r:bad,5000);
+            Check(!run.Verifying,"alternating gain never stable");
+            using(var cancel=new CancellationTokenSource())
+            {
+                try{run.Run(plan,0,100,1,cancel.Token,(o,t)=>{cancel.Cancel();return raw;},(i,m,l)=>{});throw new Exception("cancel");}
+                catch(OperationCanceledException){}
+                Check(!Directory.Exists(plan.OutputDirectory),"cancel cleans isolated workspace");
+            }
+            raw.State="cancelled";
+            try{run.Run(plan,0,100,1,token,(o,t)=>raw,(i,m,l)=>{});throw new Exception("partial");}
+            catch(InvalidDataException){}
+            raw.State="completed";
+            raw.Device="other";raw.Serial="different";
             var options=new AnalysisOptions{Kind="data",Calibration=cal,
                 VirtualChannels=new[]{new VirtualChannelDefinition{Name="f1",Enabled=true,Expression="ai0 + ai1"}},
                 ChannelSettings=new[]{new ChannelProcessingOptions{Channel=0,StatsEnabled=true}}};
@@ -385,20 +448,31 @@ class Regression
             foreach(string format in new[]{"csv","bin"})
             {
                 string folder=Path.Combine(dir,format);
-                ExperimentSave.Save(processed,format,folder,new Dictionary<string,AnalysisOptions>{{"data",options}},null,null,null,token,null);
-                var saved=SessionIO.Load(folder);
-                var profile=SignalProcessing.AppliedOptions(saved).Calibration;
+                ExperimentSave.Save(raw,format,folder,new Dictionary<string,AnalysisOptions>{{"data",options}},null,null,null,token,null);
+                var record=ExperimentSave.Open(folder,token);
+                var saved=record.Raw;
+                Check(!saved.ProcessingApplied && saved.Rate==raw.Rate && saved.ChannelNames.Length==4 &&
+                    Math.Abs(SessionIO.Read(saved,token).First().Data[0]-x[0])<1e-13,"raw physical voltage retained "+format);
+                var profile=record.Data.Calibration;
                 profile.Validate();
-                var reopened=SignalProcessing.Prepare(saved,options,folder,token);
+                var reopened=SignalProcessing.Prepare(saved,record.Data,folder,token);
                 Check(Math.Abs(profile.RateFactor-cal.RateFactor)<1e-12 && Math.Abs(reopened.Rate-processed.Rate)<1e-8 &&
                     Math.Abs(SessionIO.Read(reopened,token).First().Data[0]-block.Data[0])<1e-10,"calibration saved and applied once "+format);
             }
+            File.Copy(Path.Combine(dir,"bin","config.json"),Path.Combine(dir,"csv","config.json"),true);
+            try{ExperimentSave.Open(Path.Combine(dir,"csv"),token);throw new Exception("mixed records accepted");}
+            catch(InvalidDataException){}
+            SessionIO.Save(raw);
+            try{ExperimentSave.Open(dir,token);throw new Exception("legacy accepted");}
+            catch(InvalidDataException){}
+            Check(true,"reject legacy and mismatched records");
         }
         finally{Directory.Delete(dir,true);}
     }
     static void Run(string[] args)
     {
         TestSineCalibration();
+        TestIndependentWindows();
         TestCycles();
         TestCycleExport();
         Tones();

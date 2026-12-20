@@ -56,6 +56,7 @@ namespace Ni9239
     public sealed class SessionInfo
     {
         public int SchemaVersion = 1;
+        public string RecordId;
         public string Directory = "", Mode = "short", Source = "", State = "recording";
         public string Format = "csv", Device = "", Product = "", Serial = "";
         public string StartedUtc = "", EndedUtc = "", Error = "", SourceDirectory = "";
@@ -166,7 +167,7 @@ namespace Ni9239
 
         private static DaqException MissingDriver(Exception ex)
         {
-            return new DaqException(-1, "未找到 NI-DAQmx（nicaiu.dll）。请先安装 driver 目录说明中的官方驱动。", ex);
+            return new DaqException(-1, "未找到 NI-DAQmx（nicaiu.dll）。请从 NI 官网安装 NI-DAQmx。", ex);
         }
 
         private static string[] SplitNames(string value)
@@ -655,7 +656,7 @@ namespace Ni9239
             if (!File.Exists(metadata) && File.Exists(metadata + ".tmp")) metadata += ".tmp";
             if (!File.Exists(metadata)) throw new FileNotFoundException("没有找到会话元数据 session.json。", metadata);
             SessionInfo session = Json().Deserialize<SessionInfo>(File.ReadAllText(metadata, Encoding.UTF8));
-            if (session == null || session.SchemaVersion != 1 || !Finite(session.Rate) || session.Rate <= 0 || (session.Format != "csv" && session.Format != "bin") || session.SampleCount < 0 || session.FirstSampleIndex < 0) throw new InvalidDataException("会话元数据无效或版本不支持。");
+            if (session == null || (session.SchemaVersion != 1 && session.SchemaVersion != ExperimentSave.Version) || !Finite(session.Rate) || session.Rate <= 0 || (session.Format != "csv" && session.Format != "bin") || session.SampleCount < 0 || session.FirstSampleIndex < 0) throw new InvalidDataException("会话元数据无效或版本不支持。");
             if (session.Source != "hardware") throw new InvalidDataException("仅支持真实硬件采集的会话。");
             try { session.EnabledChannels = NormalizeSessionChannels(session); }
             catch (ArgumentException error) { throw new InvalidDataException("采集通道开关元数据无效。", error); }

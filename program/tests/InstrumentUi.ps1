@@ -51,8 +51,38 @@ try{
     try{$writer.GetType().GetMethod('Write',36).Invoke($writer,@($b))}finally{$writer.Dispose()}
     if(!$Baseline){
         $profile=[Ni9239.CalibrationProfile]::new()
-        $profile.DeviceKey=[Ni9239.CalibrationProfile]::Key($s)
-        $editor=$assembly.GetType('Ni9239.CalibrationEditor').GetConstructors(36)[0].Invoke(@($s,$profile,0,[double]0,[double]0))
+        $s.State='completed'
+        $fixtureSource=@"
+using Ni9239;
+using System;
+using System.Threading;
+public static class MeasureFixture
+{
+    public static SessionInfo Session;
+    public static int Calls;
+    public static bool Wait;
+    public static Func<CaptureOptions,CancellationToken,SessionInfo> Reader=(options,token)=>{
+        if(options.Device!="synthetic" || !options.EnabledChannels[0] || options.EnabledChannels[1])throw new Exception("unexpected capture settings");
+        Calls++;
+        if(Wait){token.WaitHandle.WaitOne(5000);token.ThrowIfCancellationRequested();}
+        return Session;
+    };
+}
+"@
+        $compiler=[Microsoft.CSharp.CSharpCodeProvider]::new()
+        $cp=[CodeDom.Compiler.CompilerParameters]::new()
+        $cp.GenerateInMemory=$true
+        $null=$cp.ReferencedAssemblies.Add($assembly.Location)
+        $compiled=$compiler.CompileAssemblyFromSource($cp,$fixtureSource)
+        if($compiled.Errors.HasErrors){throw $compiled.Errors[0]}
+        $null=$compiled.CompiledAssembly
+        $compiler.Dispose()
+        [MeasureFixture]::Session=$s
+        $editor=$assembly.GetType('Ni9239.CalibrationEditor').GetConstructors(36)[0].Invoke(@($profile))
+        $editor.GetType().GetField('Acquire',36).SetValue($editor,[MeasureFixture]::Reader)
+        $device=ReadField device $editor
+        $device.Items.Clear()
+        $device.SelectedIndex=$device.Items.Add('synthetic')
         try{
             $editor.StartPosition='Manual'
             $editor.Location=[Drawing.Point]::new(-9000,-9000)
@@ -60,12 +90,23 @@ try{
             $editor.Show()
             (ReadField hz $editor).Text='50.01'
             (ReadField peak $editor).Text='1.1'
+            [MeasureFixture]::Wait=$true
             (ReadField fit $editor).PerformClick()
-            for($n=0;$n -lt 200 -and !(ReadField fit $editor).Enabled;$n++){
+            (ReadField fit $editor).PerformClick()
+            for($n=0;$n -lt 200 -and (ReadField stop $editor);$n++){
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 20
+            }
+            if((ReadField stop $editor) -or (ReadField apply $editor).Enabled){throw 'Cancellation failed'}
+            [MeasureFixture]::Wait=$false
+            [MeasureFixture]::Calls=0
+            (ReadField fit $editor).PerformClick()
+            for($n=0;$n -lt 200 -and (ReadField stop $editor);$n++){
                 [Windows.Forms.Application]::DoEvents()
                 Start-Sleep -Milliseconds 20
             }
             if(!(ReadField apply $editor).Enabled){throw (ReadField result $editor).Text}
+            if([MeasureFixture]::Calls -ne 4 -or (ReadField batches (ReadField chart $editor)).Count -ne 4){throw 'Independent verification missing'}
             (ReadField apply $editor).PerformClick()
             $profile=ReadField Result $editor
             if([Math]::Abs($profile.Inputs[0].Gain-1.1) -gt .000001 -or [Math]::Abs($profile.RateFactor-1.0002) -gt .000001){throw 'Calibration preview'}
@@ -75,6 +116,7 @@ try{
     foreach($scale in 1,1.25,1.5){
         $window=$assembly.CreateInstance('Ni9239.MainWindow')
         try{
+            $window.GetType().GetField('calibration',36).SetValue($window,$null)
             $window.StartPosition='Manual'
             $window.Location=[Drawing.Point]::new(-9000,-9000)
             $window.ShowInTaskbar=$false
@@ -249,9 +291,39 @@ try{
                 $config=$serializer.Serialize(@{analyses=$configuration})
                 $window.GetType().GetMethod('ApplyAnalysisConfig',36).Invoke($window,@($config))
                 WaitAnalysis
+                if((ReadField calibration) -or (ReadField appliedCalibration)){throw 'Configuration replaced the calibration'}
+                $window.GetType().GetMethod('ApplyCalibration',36).Invoke($window,@($profile))
+                WaitAnalysis
                 if([Math]::Abs([double]$stats.Rows[0].Cells[2].Value-50.01) -gt .0001 -or
                    [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Stale calibration result'}
                 'PASS tone-only rows, fixed target, hidden columns, calibration reanalysis'
+                $configs=$window.GetType().GetMethod('Configurations',36).Invoke($window,@())
+                $folder=Join-Path $dir.FullName 'snapshot'
+                $token=[Threading.CancellationToken]::None
+                $null=[Ni9239.ExperimentSave]::Save($s,'csv',$folder,$configs,$null,$null,$null,$token,$null,$null)
+                $open=[Ni9239.ExperimentSave].GetMethod('Open',40)
+                $restore=$window.GetType().GetMethod('OpenRecord',36)
+                $update=$window.GetType().GetMethod('ApplyCalibration',36)
+                $update.Invoke($window,(,[object]$null))
+                WaitAnalysis
+                $restore.Invoke($window,@($open.Invoke($null,@([string]$folder,$token))))
+                WaitAnalysis
+                if((ReadField calibration) -or !(ReadField appliedCalibration) -or (ReadField dirty) -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Record snapshot restore'}
+                $update.Invoke($window,@($profile))
+                WaitAnalysis
+                if([Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Stacked gain'}
+                $configs['data'].Calibration=$configs['lockin'].Calibration=$null
+                $other=Join-Path $dir.FullName 'uncalibrated'
+                $null=[Ni9239.ExperimentSave]::Save($s,'bin',$other,$configs,$null,$null,$null,$token,$null,$null)
+                $restore.Invoke($window,@($open.Invoke($null,@([string]$other,$token))))
+                WaitAnalysis
+                if(!(ReadField calibration) -or (ReadField appliedCalibration) -or
+                   [Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1) -gt .0001){throw 'Global profile leaked into record'}
+                $update.Invoke($window,@($profile))
+                WaitAnalysis
+                if([Math]::Abs([double]$stats.Rows[0].Cells[9].Value-1.1) -gt .0001){throw 'Uncalibrated record did not refresh'}
+                'PASS restore both calibrated and uncalibrated records, preserve globals and reapply once'
             }
             "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
         }finally{$window.Close();$window.Dispose()}

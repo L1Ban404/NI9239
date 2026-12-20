@@ -73,7 +73,6 @@ internal sealed class EditorCommitFilter : IMessageFilter
         Button start,stop,save;
         Button calibrate;
         CalibrationProfile calibration;
-        readonly List<string> deviceKeys=new List<string>();
         bool busy,capturing,continuous,closing,suppress,dirty,analyzing,analysisPending,saveAfterAnalysis;
         int activeMode=0,editorChannel,lockEditor,pendingReset=-1;long generation,completed,displayedCycle,configurationRevision;DateTime analysisDue;
         decimal shortSeconds=5,continuousSeconds=5;
@@ -81,8 +80,9 @@ internal sealed class EditorCommitFilter : IMessageFilter
 
         public MainWindow()
         {
-            Text="NI9239   ·   测量工作台  2.6.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
+            Text="NI9239   ·   测量工作台  3.0.0";Size=new Size(1420,960);MinimumSize=new Size(1080,680);StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",9.5F);BackColor=Color.FromArgb(245,247,250);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
+            try{calibration=CalibrationStore.Load();}catch(Exception e){Shown+=delegate{CaptureMessage="读取校准失败，已使用默认值。"+e.Message;};}
             var sampleBar=BuildSampling();
             BuildData();BuildLock();BuildWorkbench();
             Controls.Add(workbench);Controls.Add(sampleBar);
@@ -225,7 +225,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             var open=CompactButton("打开",OpenSession);idleButtons.Add(open);
             calibrate=CompactButton("校准",OpenCalibration);
             idleButtons.Add(calibrate);
-            help.Bind(calibrate,()=>currentShort!=null && currentShort.ProcessingApplied?"查看记录已应用的校准。已处理记录不能重复校准。":calibration==null?"用当前单次采样的已知正弦波校准频率与峰值。":"查看或更改软件校准。仅用于匹配设备的原始记录。");
+            help.Bind(calibrate,()=>busy?"当前任务结束后可校准。":"独立采集标准正弦信号。应用后重算当前记录，后续采样使用全局校准。");
             ConfigureHelp(open);
             help.Controls.AddRange(new Control[]{open,save,format,calibrate});
             help.Layout+=delegate{
@@ -400,7 +400,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void EditFunction(int index)
         {
-            if(busy||lastSession!=null&&lastSession.ProcessingApplied)return;CommitEditor();SaveMeasurementEditor("lockin");bool adding=index<0;if(adding){if(virtualDefinitions.Count>=VirtualChannelProgram.MaximumFunctions)throw new ArgumentException("最多支持32个函数通道。");index=virtualDefinitions.Count;}
+            if(busy)return;CommitEditor();SaveMeasurementEditor("lockin");bool adding=index<0;if(adding){if(virtualDefinitions.Count>=VirtualChannelProgram.MaximumFunctions)throw new ArgumentException("最多支持32个函数通道。");index=virtualDefinitions.Count;}
             var values=new List<VirtualChannelDefinition>(VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()));if(adding)values.Add(new VirtualChannelDefinition{Enabled=false,Name="f"+(index+1),Expression=ChannelName(FirstEnabled(0))});
             using(var dialog=new VirtualChannelEditor(index,values.ToArray(),PhysicalMask())){if(dialog.ShowDialog(this)!=DialogResult.OK)return;if(adding)virtualDefinitions.Add(dialog.Definition);else virtualDefinitions[index]=dialog.Definition;}
             EnsureChannelModel();SetCaptureMask(PhysicalMask());RefreshFunctionFields();virtualSelector.SelectedIndex=index;RequestAutomaticAnalysis();CaptureMessage=ChannelName(index+4)+" 已更新；所有分析可独立选择此函数通道。";
@@ -555,7 +555,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void UpdateFilterFields()
         {
-            bool editable=(!busy||continuous||analyzing)&&!(lastSession!=null&&lastSession.ProcessingApplied);
+            bool editable=!busy||continuous||analyzing;
             coupling.Enabled=filter.Enabled=editable;
             int selected=filter.SelectedIndex;
             cutoff.Parent.Visible=selected>0;
@@ -587,7 +587,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         {
             if(busy)return;
             string selected=devices.Text;
-            devices.Items.Clear();deviceKeys.Clear();
+            devices.Items.Clear();
             connection.Text="未发现 NI 9239";
             help.Bind(connection,"连接 NI 9239 并安装 NI-DAQmx 后，点击“刷新”。");
             try
@@ -595,14 +595,13 @@ internal sealed class EditorCommitFilter : IMessageFilter
                 foreach(DeviceInfo info in Acquisition.ListDevices())
                     if(info.Product.IndexOf("9239",StringComparison.OrdinalIgnoreCase)>=0 && info.Channels.Length>=4)
                     {
-                        deviceKeys.Add(CalibrationProfile.Key(new SessionInfo{Device=info.Name,Serial=info.Serial}));
                         devices.Items.Add(info.Name+"  |  "+info.Product);
                     }
                 if(devices.Items.Count>0)devices.SelectedIndex=Math.Max(0,devices.Items.IndexOf(selected));
             }
             catch(Exception e)
             {
-                devices.Items.Clear();deviceKeys.Clear();connection.Text="驱动未就绪";
+                devices.Items.Clear();connection.Text="驱动未就绪";
                 help.Bind(connection,"请检查 NI-DAQmx 驱动。"+e.Message);
             }
             devices.Visible=devices.Items.Count>0;connection.Visible=devices.Items.Count==0;
@@ -610,16 +609,15 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void UpdateUi()
         {
-            bool editable=!busy||continuous||analyzing,readOnly=lastSession!=null&&lastSession.ProcessingApplied;
+            bool editable=!busy||continuous||analyzing;
             foreach(Control c in samplingControls)c.Enabled=!busy;format.Visible=activeMode!=2;format.Enabled=!busy&&activeMode!=2;
             start.Enabled=!busy;stop.Enabled=busy;foreach(Button b in idleButtons)b.Enabled=!busy;calibrate.Text=ActiveCalibration()==null?"校准":"校准 ✓";
-            addFunction.Enabled=!busy&&!readOnly;editFunction.Enabled=!busy&&!readOnly;virtualSelector.Enabled=!busy&&!readOnly;virtualActive.Enabled=!busy&&!readOnly;
+            addFunction.Enabled=!busy;editFunction.Enabled=!busy;virtualSelector.Enabled=!busy;virtualActive.Enabled=!busy;
             foreach(Control c in dataControls)c.Enabled=editable;UpdateFilterFields();from.Enabled=to.Enabled=fftSize.Enabled=resolution.Enabled=frequencyMin.Enabled=frequencyMax.Enabled=editable;SyncPanels();
             foreach(Control c in measurementControls)c.Enabled=editable;UpdateMeasurementFields();
             save.Enabled=(!busy||analyzing)&&activeMode!=2;save.BackColor=save.Enabled?Color.FromArgb(37,99,235):Color.FromArgb(232,237,244);save.ForeColor=save.Enabled?Color.White:Color.FromArgb(148,163,184);
             SessionMessage=activeMode==2?"持续采样 · 已完成 "+completed.ToString("N0")+" 轮 · 显示第 "+displayedCycle.ToString("N0")+" 轮 · 保存禁用":lastSession==null?"尚无记录":"单次采样 · "+lastSession.SampleCount.ToString("N0")+" 扫描/通道 · "+(dirty?"未保存":savedDirectory.Length>0?"已保存："+savedDirectory:"已打开记录");
-            if(readOnly&&!busy)CaptureMessage="已处理记录 · 函数和预处理已固定";
-            else if(!busy&&lastSession==null&&completed==0)CaptureMessage=activeMode==2?"":"就绪";
+            if(!busy&&lastSession==null&&completed==0)CaptureMessage=activeMode==2?"":"就绪";
         }
         void ClearResults()
         {
@@ -637,7 +635,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
             if(busy)return;CommitEditor();SaveMeasurementEditor("lockin");double requested=RequestedRate();VirtualChannelProgram.Validate(virtualDefinitions.ToArray(),PhysicalMask());if(devices.SelectedItem==null)throw new InvalidOperationException("请连接 NI 9239 并安装驱动。");
             string device=devices.SelectedItem.ToString().Split('|')[0].Trim();ClearCurrent(true);actualRate=0;capturing=true;continuous=activeMode==2;PublishPlan();long runGeneration;lock(sync)runGeneration=generation;
             CaptureOptions options=new CaptureOptions{Mode="short",Device=device,Rate=requested,Seconds=(double)seconds.Value,Format="bin",Coupling=CouplingMode(),EnabledChannels=PhysicalMask()};
-            capturedConfiguration=new{Mode=continuous?"continuous":options.Mode,Device=device,RequestedRateHz=requested,Seconds=options.Seconds,Coupling=options.Coupling,EnabledChannels=PhysicalMask(),VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()),RawData="temporary acquisition input"};
+            capturedConfiguration=new{Mode=continuous?"continuous":options.Mode,Device=device,RequestedRateHz=requested,Seconds=options.Seconds,Coupling=options.Coupling,EnabledChannels=PhysicalMask(),VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()),RawData="physical channel input"};
             if(continuous)
             {
                 Work(delegate(CancellationToken token){try{ContinuousCapture.Run(options,delegate{lock(sync)return planSnapshot;},token,delegate(CaptureProgress p){lock(sync){if(generation==runGeneration)snapshot=p;}},delegate(ContinuousFrame frame){lock(sync){if(generation==runGeneration){pendingFrame=frame;completed=frame.Cycle;}}});}catch(OperationCanceledException){if(!token.IsCancellationRequested)throw;}return null;},delegate(object value){CaptureMessage="持续采样已停止 · 当前窗口磁盘缓存已清理 · 保存禁用";});
@@ -651,17 +649,9 @@ internal sealed class EditorCommitFilter : IMessageFilter
         void ApplySession(SessionInfo session,bool unsaved)
         {
             lastSession=session;currentShort=session;actualRate=session.Rate;dirty=unsaved;
-            appliedCalibration=null;
-            if(session.ProcessingApplied){virtualDefinitions.Clear();virtualDefinitions.AddRange(VirtualChannelProgram.CopyDefinitions(session.VirtualChannels));EnsureChannelModel();RefreshFunctionFields();}
+            appliedCalibration=calibration;
             if(!unsaved)foreach(ChannelDescriptor description in ChannelMetadata.Normalize(session)){if(description.Channel<channelSettings.Length){channelSettings[description.Channel].Alias=description.Alias;channelSettings[description.Channel].Unit=description.Unit;}}
-            RestoreAppliedProcessing();SetCaptureMask(session.EnabledChannels);dataConfiguration=ComputationalDataConfiguration();measurementConfiguration["lockin"]=MeasurementSignature("lockin");RequestAutomaticAnalysis();UpdateUi();
-        }
-        void RestoreAppliedProcessing()
-        {
-            if(lastSession==null||!lastSession.ProcessingApplied)return;AnalysisOptions applied=SignalProcessing.AppliedOptions(lastSession);if(applied==null)return;
-            appliedCalibration=applied.Calibration;
-            if(appliedCalibration!=null)appliedCalibration.Validate();
-            bool previous=suppress;suppress=true;try{if(applied.ChannelSettings!=null)foreach(ChannelProcessingOptions c in applied.ChannelSettings){if(c.Channel<0||c.Channel>=channelSettings.Length)continue;channelSettings[c.Channel].Coupling=String.IsNullOrWhiteSpace(c.Coupling)?applied.Coupling:c.Coupling;channelSettings[c.Channel].Filter=c.Enabled?c.Filter:"none";channelSettings[c.Channel].Cutoff=c.Cutoff;channelSettings[c.Channel].HighCutoff=c.HighCutoff;channelSettings[c.Channel].NotchQ=c.NotchQ;}}finally{suppress=previous;}
+            SetCaptureMask(session.EnabledChannels);dataConfiguration=ComputationalDataConfiguration();measurementConfiguration["lockin"]=MeasurementSignature("lockin");RequestAutomaticAnalysis();UpdateUi();
         }
         sealed class AutomaticOutcome
         {
@@ -671,6 +661,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         // Keys belong to the last accepted revision, never to a pending edit.
         string completedDataKey,completedToneKey;
+        long openedRevision=-1;
         // Reflection can change JavaScriptSerializer's member order after a
         // configuration is loaded. Compare canonical values, not JSON order.
         static object OrderedValues(object value)
@@ -740,7 +731,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
                 processedShort=complete.Processed;processedRoot=complete.PreparedRoot??"";preparedSignature=complete.Signature;
                 foreach(var entry in complete.Results)results[entry.Key]=entry.Value;
                 pageOptions["data"]=data;pageOptions["lockin"]=lockin;displayedData=results["data"];lastLock=results["lockin"];
-                measurementDirty.Clear();automaticError="";dirty=true;RenderData(displayedData,keepData);RenderMeasurement("lockin",keepTone);UpdateUi();CaptureMessage="分析已更新";
+                measurementDirty.Clear();automaticError="";dirty|=configurationRevision!=openedRevision;RenderData(displayedData,keepData);RenderMeasurement("lockin",keepTone);UpdateUi();CaptureMessage="分析已更新";
                 if(saveAfterAnalysis){saveAfterAnalysis=false;SaveAll();}
             });
         }
@@ -812,6 +803,7 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void RefreshUi()
         {
+            if(calibrating)return;
             if(activeMode==2)ConsumeFrame();if(analysisPending&&!busy&&DateTime.UtcNow>=analysisDue)StartAutomaticAnalysis();CaptureProgress p;lock(sync)p=snapshot;if(!capturing||p==null)return;if(p.Rate>0&&p.Rate!=actualRate){actualRate=p.Rate;PublishPlan();}
             CaptureMessage=(continuous?(p.State??"").Replace("cycle ","第 ").Replace("/ acquiring","轮 · 采样").Replace("/ processing ","轮 · 处理 ").Replace("data","数据分析"):"采样中")+" · "+p.Samples.ToString("N0")+" 扫描/通道 · 实际 "+p.Rate.ToString("G9",Inv)+" S/s · 临时缓存 "+(p.Bytes/1048576.0).ToString("F1",Inv)+" MiB";
             if(seconds.Value>0)progress.Value=Math.Max(0,Math.Min(100,(int)(p.Elapsed/(double)seconds.Value*100)));
@@ -824,17 +816,58 @@ internal sealed class EditorCommitFilter : IMessageFilter
         }
         void Post(Action action){if(!IsDisposed&&IsHandleCreated)BeginInvoke(action);}
         void ResetCurrentWindow(){if(busy){if(!continuous&&!analyzing)return;pendingReset=0;Stop();CaptureMessage="正在停止并清理缓存，随后重置当前窗口……";return;}ResetPage(0);}
-        void ResetPage(int page){ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;if(lastSession==null||!lastSession.ProcessingApplied)foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}RestoreAppliedProcessing();SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
+        void ResetPage(int page){ClearResults();pageOptions.Clear();channelSettings=DefaultChannels(captureMask.Length);lockSettings=DefaultMeasurements(captureMask.Length);suppress=true;try{from.Value=to.Value=0;logX.Checked=linearY.Checked=false;foreach(var v in virtualDefinitions)v.Enabled=false;}finally{suppress=false;}SetCaptureMask(PhysicalMask());RefreshFunctionFields();RequestAutomaticAnalysis();}
 
         void OpenSession()
         {
-            if(busy)return;using(var dialog=new OpenFileDialog{Filter="会话 / 实验 JSON|session.json;workspace.json|JSON|*.json"}){if(dialog.ShowDialog(this)!=DialogResult.OK)return;string path=dialog.FileName;if(Path.GetFileName(path).Equals("workspace.json",StringComparison.OrdinalIgnoreCase)){var manifest=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(path));object entry;if((!manifest.TryGetValue("dataSession",out entry)&&!manifest.TryGetValue("rawSession",out entry))||entry==null)throw new ArgumentException("该实验没有数据会话。");string parent=Path.GetDirectoryName(path);path=Path.GetFullPath(Path.Combine(parent,Convert.ToString(entry,Inv)));if(!path.StartsWith(parent+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("数据会话路径无效。");}
-                if(ExperimentWorkspace.IsScratchPath(path))throw new InvalidOperationException("请打开已保存的数据会话，临时采集缓存由程序自动管理。");string selected=path;bool owned=false;Work(delegate(CancellationToken token){return SessionIO.Load(selected,token);},delegate(object value){if(owned){results.Clear();continuousResults.Clear();displayedData=lastLock=null;lastSession=currentShort=null;dirty=false;}else ClearCurrent(true);SessionInfo session=(SessionInfo)value;suppress=true;try{activeMode=0;mode.SelectedIndex=0;seconds.Minimum=.001m;seconds.Maximum=31536000;session.Mode="short";SetNumber(seconds,session.SampleCount/session.Rate);rate.Text=session.RateRequested.ToString("G10",Inv);from.Value=to.Value=0;}finally{suppress=false;}ApplySession(session,owned);if(currentShort!=null&&currentShort.SampleCount>0)RequestAutomaticAnalysis();});}
+            if(busy)return;
+            using(var dialog=new OpenFileDialog{Filter="测量记录|session.json"})
+            {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                string path=dialog.FileName;
+                if(ExperimentWorkspace.IsScratchPath(path))throw new InvalidOperationException("请选择正式保存的记录。");
+                Work(token=>ExperimentSave.Open(path,token),value=>OpenRecord((ExperimentSave.Record)value));
+            }
         }
+
+        void OpenRecord(ExperimentSave.Record record)
+        {
+            ClearCurrent(true);
+            var session=record.Raw;
+            var data=record.Data;
+            suppress=true;
+            try
+            {
+                activeMode=0;mode.SelectedIndex=0;
+                seconds.Minimum=.001m;seconds.Maximum=31536000;
+                SetNumber(seconds,session.SampleCount/session.Rate);
+                rate.Text=session.RateRequested.ToString("G10",Inv);
+                format.SelectedIndex=session.Format=="bin"?1:0;
+                SetNumber(from,data.StartSeconds);SetNumber(to,data.EndSeconds);
+                pageOptions.Clear();
+                pageOptions["data"]=data;pageOptions["lockin"]=record.Tone;
+                virtualDefinitions.Clear();
+                virtualDefinitions.AddRange(VirtualChannelProgram.CopyDefinitions(data.VirtualChannels));
+                channelSettings=DefaultChannels(4+virtualDefinitions.Count);
+                lockSettings=DefaultMeasurements(channelSettings.Length);
+                foreach(var item in data.ChannelSettings??new ChannelProcessingOptions[0])channelSettings[item.Channel]=Clone(item);
+                foreach(var item in record.Tone.MeasurementChannels??new MeasurementChannelOptions[0])lockSettings[item.Channel]=Clone(item);
+                EnsureChannelModel();RefreshFunctionFields();
+                lastSession=currentShort=session;
+                actualRate=session.Rate;
+                appliedCalibration=data.Calibration;
+            }
+            finally{suppress=false;}
+            SetCaptureMask(session.EnabledChannels);
+            dataConfiguration=ComputationalDataConfiguration();
+            measurementConfiguration["lockin"]=MeasurementSignature("lockin");
+            RequestAutomaticAnalysis();
+            openedRevision=configurationRevision;
+        }
+
         Dictionary<string,AnalysisOptions> Configurations()
         {
             var data=DataOptions();var tone=MeasurementOptions("lockin");
-            if(currentShort==null && calibration!=null)data.Calibration=tone.Calibration=calibration;
             return new Dictionary<string,AnalysisOptions>{{"data",data},{"lockin",tone}};
         }
         void SaveAll()
@@ -843,12 +876,12 @@ internal sealed class EditorCommitFilter : IMessageFilter
             CommitEditor();SaveMeasurementEditor("lockin");
             if(currentShort!=null&&currentShort.SampleCount>0&&(analysisPending||processedShort==null||preparedSignature!=ProcessingSignature())){saveAfterAnalysis=true;analysisPending=true;StartAutomaticAnalysis();return;}
             if(automaticError.Length>0){CaptureMessage="请修正处理参数后再保存："+automaticError;return;}
-            string directory=FolderPicker.Choose(this,savedDirectory.Length>0?savedDirectory:Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"保存全部处理后数据与配置 — 选择文件夹");if(directory==null)return;
-            SessionInfo session=processedShort;var configs=Configurations();var outputs=new Dictionary<string,AnalysisResult>(results);var images=new Dictionary<string,string>();string figures=workspace.CreateOutputRoot("figures");
+            string directory=FolderPicker.Choose(this,savedDirectory.Length>0?savedDirectory:Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"保存原始数据、分析结果与配置 — 选择文件夹");if(directory==null)return;
+            SessionInfo session=currentShort;var configs=Configurations();var outputs=new Dictionary<string,AnalysisResult>(results);var images=new Dictionary<string,string>();string figures=workspace.CreateOutputRoot("figures");
             if(session!=null&&session.Mode=="short"){string[] names={"time","spectrum","lockin"};SignalPlot[] plots={timePlot,frequencyPlot,lockPlot};for(int i=0;i<plots.Length;i++)if(plots[i].Curves.Count>0 && (mask&(1<<i))!=0){string file=Path.Combine(figures,names[i]+".png");plots[i].SavePng(file);images[names[i]+".png"]=file;}}
-            object configuration=new{sampling=new{Mode="short",RequestedRateHz=RequestedRate(),Seconds=seconds.Value,VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()),EnabledChannels=PhysicalMask(),SaveFormat=format.Text,Device=devices.Text},sourceSampling=capturedConfiguration,processingBasis="gain and common timebase calibration before functions, coupling and filtering. Original measurements are not exported",selectedChannel=editorChannel,plotViews=new{time=timePlot.GetViewConfiguration(),frequency=frequencyPlot.GetViewConfiguration(),lockin=lockPlot.GetViewConfiguration()}};
+            object configuration=new{sampling=new{Mode="short",RequestedRateHz=RequestedRate(),Seconds=seconds.Value,VirtualChannels=VirtualChannelProgram.CopyDefinitions(virtualDefinitions.ToArray()),EnabledChannels=PhysicalMask(),SaveFormat=format.Text,Device=devices.Text},sourceSampling=capturedConfiguration,processingBasis="gain and common timebase calibration before functions, coupling and filtering. waveform stores uncorrected physical voltages and device timestamps",selectedChannel=editorChannel,plotViews=new{time=timePlot.GetViewConfiguration(),frequency=frequencyPlot.GetViewConfiguration(),lockin=lockPlot.GetViewConfiguration()}};
             string selectedFormat=format.Text,figuresRoot=figures;
-            Work(delegate(CancellationToken token){try{return ExperimentSave.Save(session,selectedFormat,directory,configs,configuration,outputs,images,token,delegate(CaptureProgress p){Post(delegate{SessionMessage=p.State+" · "+(p.Bytes/1048576.0).ToString("F1",Inv)+" MiB";});},files=>(bool)Invoke(new Func<bool>(()=>MessageBox.Show(this,"以下文件已存在，是否覆盖？\r\n"+string.Join("\r\n",files.Select(Path.GetFileName).ToArray()),"确认保存",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)));}finally{if(figuresRoot!=null)workspace.DeleteOutputRoot(figuresRoot);}},delegate(object value){savedDirectory=(string)value;AdoptSaved(savedDirectory);dirty=false;UpdateUi();CaptureMessage="全部处理后数据、分析结果与配置已保存；未导出原始测量电压。";});
+            Work(delegate(CancellationToken token){try{return ExperimentSave.Save(session,selectedFormat,directory,configs,configuration,outputs,images,token,delegate(CaptureProgress p){Post(delegate{SessionMessage=p.State+" · "+(p.Bytes/1048576.0).ToString("F1",Inv)+" MiB";});},files=>(bool)Invoke(new Func<bool>(()=>MessageBox.Show(this,"以下文件已存在，是否覆盖？\r\n"+string.Join("\r\n",files.Select(Path.GetFileName).ToArray()),"确认保存",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)));}finally{if(figuresRoot!=null)workspace.DeleteOutputRoot(figuresRoot);}},delegate(object value){savedDirectory=(string)value;AdoptSaved(savedDirectory);dirty=false;UpdateUi();CaptureMessage=session==null?"配置已保存。":"原始数据、分析结果与配置已保存。";});
         }
 
         void AdoptSaved(string directory){if(lastSession!=null&&!File.Exists(Path.Combine(directory,"session.json")))throw new IOException("缺少保存的记录。");}
@@ -862,14 +895,13 @@ internal sealed class EditorCommitFilter : IMessageFilter
                 var env=Json.Deserialize<Dictionary<string,object>>(configurationText);if(env.ContainsKey("analyses")){var saved=Json.Deserialize<Dictionary<string,AnalysisOptions>>(Json.Serialize(env["analyses"]));configurationText=Json.Serialize(saved["data"]);}AnalysisOptions options=Json.Deserialize<AnalysisOptions>(configurationText);if(options==null)throw new ArgumentException("空配置。");string kind=(options.Kind??"data").ToLowerInvariant();if(kind!="data"&&kind!="filter"&&kind!="fft"&&kind!="lockin"&&kind!="stats")throw new ArgumentException("不支持此分析类型。");
                 string requestedCoupling=SessionIO.NormalizeCoupling(options.Coupling);
                 if(options.Calibration!=null)options.Calibration.Validate();
-                if(kind=="data"&&options.VirtualChannels!=null){var definitions=VirtualChannelProgram.CopyDefinitions(options.VirtualChannels);VirtualChannelProgram.Validate(definitions,PhysicalMask());if(lastSession!=null&&lastSession.ProcessingApplied&&Json.Serialize(definitions)!=Json.Serialize(virtualDefinitions))throw new ArgumentException("已保存处理记录的函数不可更改；请新建采样。");ClearResults();virtualDefinitions.Clear();virtualDefinitions.AddRange(definitions);EnsureChannelModel();SetCaptureMask(PhysicalMask());RefreshFunctionFields();}
+                if(kind=="data"&&options.VirtualChannels!=null){var definitions=VirtualChannelProgram.CopyDefinitions(options.VirtualChannels);VirtualChannelProgram.Validate(definitions,PhysicalMask());ClearResults();virtualDefinitions.Clear();virtualDefinitions.AddRange(definitions);EnsureChannelModel();SetCaptureMask(PhysicalMask());RefreshFunctionFields();}
                 suppress=true;try{
                 if(env.ContainsKey("analyses")){var saved=Json.Deserialize<Dictionary<string,AnalysisOptions>>(Json.Serialize(env["analyses"]));if(saved.ContainsKey("lockin"))LoadMeasurementConfiguration("lockin",saved["lockin"]);}
                 if(kind=="data"){var settings=Clone(channelSettings);if(options.ChannelSettings!=null)foreach(ChannelProcessingOptions c in options.ChannelSettings){if(c==null||c.Channel<0||c.Channel>=settings.Length)throw new ArgumentException("配置包含不存在的通道。");if(captureMask[c.Channel]){ChannelProcessingOptions updated=Clone(c);if(updated.Alias==null)updated.Alias=settings[c.Channel].Alias;if(updated.Unit==null)updated.Unit=settings[c.Channel].Unit;settings[c.Channel]=updated;if(String.IsNullOrWhiteSpace(settings[c.Channel].Coupling))settings[c.Channel].Coupling=requestedCoupling;}}else foreach(var c in settings)c.Coupling=requestedCoupling;channelSettings=settings;SetNumber(from,options.StartSeconds);SetNumber(to,options.EndSeconds);pageOptions["data"]=options;}
                 else if(kind=="filter"||kind=="fft"||kind=="stats"){int c=options.Channel;if(c<0||c>=captureMask.Length||!captureMask[c])throw new ArgumentException("该分析通道未开启，不可配置。");ChannelProcessingOptions setting=channelSettings[c];if(kind=="stats")setting.StatsEnabled=true;if(kind=="fft"){setting.PsdEnabled=true;setting.SpectrumMode="points";setting.AutoFft=setting.AutoSpacing=setting.AutoOverlap=false;if(options.ChannelSettings!=null)foreach(var sc in options.ChannelSettings)if(sc.Channel==c){setting.AutoFft=sc.AutoFft;setting.AutoSpacing=sc.AutoSpacing;setting.AutoOverlap=sc.AutoOverlap;setting.ExplicitBand=sc.ExplicitBand;setting.SpectrumMode=sc.SpectrumMode;setting.TargetHz=sc.TargetHz;setting.Overlap=sc.Overlap;setting.FrequencyMinimum=sc.FrequencyMinimum;setting.FrequencyMaximum=sc.FrequencyMaximum;options.FftSize=sc.FftSize;}}if(kind=="filter"){setting.Enabled=true;setting.Filter=options.Filter;setting.Cutoff=options.Cutoff;setting.HighCutoff=options.HighCutoff;setting.NotchQ=options.NotchQ;}setting.FftSize=options.FftSize;setting.Coupling=requestedCoupling;editorChannel=c;}
                 else if(kind=="lockin"){LoadMeasurementConfiguration(kind,options);pageOptions[kind]=options;if(results.ContainsKey(kind))measurementDirty.Add(kind);}}finally{suppress=false;}
-                if(options.Calibration!=null)calibration=options.Calibration;
-                RestoreAppliedProcessing();RefreshChannelSelectors();dirty=lastSession!=null||dirty;RequestAutomaticAnalysis();
+                RefreshChannelSelectors();dirty=lastSession!=null||dirty;RequestAutomaticAnalysis();
         }
         void LoadMeasurementConfiguration(string kind,AnalysisOptions options)
         {
