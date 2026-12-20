@@ -82,7 +82,7 @@ namespace Ni9239
         internal void BindPlot(SignalPlot plot)
         {
             menus.Add(plot.NavigationMenu);
-            Bind(plot,"滚轮缩放，左键框选，右键拖动平移。双击恢复全图，右键单击查看视图菜单。");
+            Bind(plot,()=> (plot.Thumbnail?"单击切换为主图。":"")+"滚轮缩放，左键框选，右键拖动平移，双击复位。游标读取绘图点，长记录可能为概览。");
         }
 
         string Describe(Control control)
@@ -227,7 +227,7 @@ namespace Ni9239
 
             help.Bind(channel,"选择要设置的通道。时域、统计、预处理和频谱按通道分别设置。");
             help.Bind(visible,()=>(visible.Checked?"隐藏 ":"显示 ")+ChannelName(editorChannel)+" 的时域波形。");
-            help.Bind(stats,()=>(stats.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的整周期统计。");
+            help.Bind(stats,()=>(stats.Checked?"关闭 ":"开启 ")+ChannelName(editorChannel)+" 的统计。无可靠周期时按所选区间计算。");
             help.Bind(channelAlias,"设置图例、表格和导出数据中的通道名称。");
             help.Bind(coupling,()=>coupling.SelectedIndex==1?"交流耦合先减去整窗均值，再滤波。测量和保存均使用处理后的信号。":"直流耦合保留偏置。要测原始直流均值，请同时关闭滤波。");
             help.Bind(filter,()=>new[]{"保留耦合后的信号，不做滤波。","衰减截止频率以上的信号。","衰减截止频率以下的信号。","保留上下限之间的频带。","抑制中心频率附近的窄带干扰。"}[Math.Max(0,filter.SelectedIndex)]);
@@ -270,7 +270,10 @@ namespace Ni9239
             if(r<0)return col.HeaderText+" · "+description;
             var cells=statistics.Rows[r].Cells;
             string label=ChannelName(r)+" · "+(c==2?"频率":col.HeaderText);
-            if(c==0)return cells[0].Value+" · "+description;
+            if(c==0)return cells[0].Value+" · "+(cells[0].Tag??description);
+            if(c==11 && cells[c].Tag!=null)return "区间 · "+cells[c].Tag+" 采用所选区间，均值可能随相位变化。";
+            if(c==11 && Convert.ToString(cells[c].Value)=="整周期")return "整周期 · 本次统计使用 "+cells[1].Value+" 个完整周期。";
+            if(c==3 && Convert.ToString(cells[11].Value)=="区间")description="所选区间的平均值，可能受采样相位和漂移影响。";
             string value=FullValue(cells[c].Value);
             string reason=cells[c].Tag as string;
             if(value=="—" || value=="" || (c==1 && reason==null))

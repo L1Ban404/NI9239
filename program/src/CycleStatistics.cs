@@ -46,6 +46,8 @@ namespace Ni9239
             readonly long length,stride;
             readonly double[] preview;
             int state,used;
+            double blockSum;
+            long nextBoundary;
             double prior,crossing=double.NaN;
             internal long Cycles;
             internal double Start,End,Frequency;
@@ -64,14 +66,26 @@ namespace Ni9239
                 low=middle-0.12*(max-min);
                 high=middle+0.12*(max-min);
                 stride=1+(n-1)/4096;
-                preview=new double[1+(n-1)/stride];
+                preview=new double[n/stride];
+                nextBoundary=stride;
                 if(n<8)Reason="样本过少，无法可靠测量周期。";
                 else if(!(max>min))Reason="恒定信号没有可测周期。";
             }
 
             internal void Observe(long index,double value)
             {
-                if(index==used*stride)preview[used++]=value-middle;
+                // Average adjacent samples before reducing the fit input. A partial
+                // tail would shift the last sample off the uniform fit grid.
+                if(nextBoundary>0)
+                {
+                    blockSum+=value-middle;
+                    if(index+1==nextBoundary)
+                    {
+                        preview[used++]=blockSum/stride;
+                        nextBoundary=(rising.Count>34 || falling.Count>34)?0:nextBoundary+stride;
+                        blockSum=0;
+                    }
+                }
                 if(index==0){state=value<=middle?-1:1;prior=value;return;}
                 // Interpolate at 50%, then require passage through the outer
                 // threshold to confirm an edge. Carry state across file blocks.
@@ -111,7 +125,7 @@ namespace Ni9239
 
             bool Refine(ref double turns,CancellationToken cancel)
             {
-                if(used<16 || turns>32 || turns>used/6.0)return false;
+                if(used!=preview.Length || used<16 || turns>32 || turns>used/6.0)return false;
                 double center=preview.Average(),energy=0;
                 foreach(double value in preview)energy+=(value-center)*(value-center);
                 if(!(energy>0))return false;
@@ -132,6 +146,33 @@ namespace Ni9239
             }
 
             internal void SelectWindow(double rate,CancellationToken cancel)
+            {
+                SelectCore(rate,cancel);
+                if(Cycles!=0 || stride!=1 || used!=length || used<16)return;
+                // Retry only when a large isolated excursion obscured the edges.
+                // This copy affects period detection only, never the measured RMS.
+                var clean=(double[])preview.Clone();
+                var sorted=(double[])preview.Clone();
+                Array.Sort(sorted);
+                double span=sorted[used-2]-sorted[1];
+                if(!(span>0) || sorted[used-1]-sorted[0]<span*1.4)return;
+                int removed=0;
+                for(int i=1;i<used-1;i++)
+                {
+                    double a=preview[i-1],b=preview[i+1];
+                    if(Math.Abs(a-b)<.15*span && Math.Abs(preview[i]-(a+b)/2)>.7*span)
+                    {clean[i]=(a+b)/2;removed++;}
+                }
+                if(removed!=1)return;
+                var retry=new CycleStatistics(length,clean.Min(),clean.Max());
+                for(int i=0;i<used;i++)retry.Observe(i,clean[i]);
+                retry.SelectCore(rate,cancel);
+                if(retry.Cycles==0 || retry.Method!="sine_fit")return;
+                Cycles=retry.Cycles;Start=retry.Start;End=retry.End;
+                Frequency=retry.Frequency;Method=retry.Method;Reason="";
+            }
+
+            void SelectCore(double rate,CancellationToken cancel)
             {
                 if(Reason.Length!=0)return;
                 double denom=rising.Weight+falling.Weight;
@@ -164,6 +205,12 @@ namespace Ni9239
                 Mean+=delta*(w/weight);
                 m2+=w*delta*(value-Mean);
                 Min=Math.Min(Min,value);Max=Math.Max(Max,value);
+            }
+
+            internal void UseWholeInterval(RunningStats range)
+            {
+                Mean=range.Mean;Min=range.Min;Max=range.Max;
+                weight=range.Count;m2=range.M2;
             }
 
             internal void Report(Dictionary<string,object> row)
@@ -199,7 +246,7 @@ namespace Ni9239
                 if(ranges[c].Count>0)cycles[c]=new CycleStatistics(n,ranges[c].Min,ranges[c].Max);
             for(int pass=0;pass<2;pass++)
             {
-                var active=Enumerable.Range(0,cycles.Length).Where(c=>cycles[c]!=null && cycles[c].Reason.Length==0).ToArray();
+                var active=Enumerable.Range(0,cycles.Length).Where(c=>cycles[c]!=null && cycles[c].Reason.Length==0 && (pass==0 || cycles[c].Start>0)).ToArray();
                 if(active.Length==0)break;
                 bool detect=pass==0;
                 if(active.All(c=>cache[c]!=null))
@@ -228,7 +275,11 @@ namespace Ni9239
                     }
                     if(offset!=n)throw new InvalidDataException("周期统计选段不完整。");
                 }
-                if(detect)foreach(int c in active)cycles[c].SelectWindow(session.Rate,cancel);
+                if(detect)foreach(int c in active)
+                {
+                    cycles[c].SelectWindow(session.Rate,cancel);
+                    if(cycles[c].Cycles>0 && cycles[c].Start==0)cycles[c].UseWholeInterval(ranges[c]);
+                }
             }
             return cycles;
         }

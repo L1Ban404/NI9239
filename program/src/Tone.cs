@@ -276,7 +276,8 @@ namespace Ni9239
             internal List<TonePoint> Points=new List<TonePoint>();
             internal ToneFit Total=new ToneFit();
             ToneFit part=new ToneFit(),left=new ToneFit(),right=new ToneFit();
-            internal int Lost;
+            internal int Lost,TrackingPoints;
+            internal long SegmentPoints;
             internal List<Tuple<double,double,string>> Gaps=new List<Tuple<double,double,string>>();
             internal double WeightedPower,WeightedNoise;
             double hzSum,rate;
@@ -330,10 +331,19 @@ namespace Ni9239
                 throw new ArgumentException("每段至少覆盖两个周期，总段数不超过 100000。");
             long width=search.PowerWidth>0?search.PowerWidth:Math.Max(4,(long)Math.Round(segment*fs));
             var acc=new ToneAccumulator(fs,count,width);
-            double tracking=o.TrackingSeconds>0?o.TrackingSeconds:Math.Max(.25,4/f);
-            if(external && !(tracking*f>=2 && tracking*f<=100 && tracking*fs<=1500000))
-                throw new ArgumentException("参考跟踪窗应覆盖 2 至 100 周期，且不超过 150 万点。");
-            int window=external?(int)Math.Min(count,Math.Round(tracking*fs)):0;
+            acc.SegmentPoints=Math.Min(count,width);
+            int window=0;
+            if(external)
+            {
+                long lo=(long)Math.Ceiling(2*fs/f-1e-9);
+                long hi=Math.Min(Math.Min(count,1500000L),(long)Math.Floor(100*fs/f+1e-9));
+                if(hi<lo)throw new ArgumentException("参考跟踪窗不足两个周期，请延长有效分析区间。");
+                double requested=Math.Round(o.TrackingSeconds*fs);
+                if(o.TrackingSeconds>0 && (requested<lo || requested>hi))
+                    throw new ArgumentException("参考跟踪窗需在 "+(lo/fs).ToString("G8",Inv)+" 至 "+(hi/fs).ToString("G8",Inv)+" 秒之间。");
+                window=(int)(o.TrackingSeconds>0?requested:Math.Max(lo,Math.Min(hi,Math.Round(Math.Max(.25,4/f)*fs))));
+                acc.TrackingPoints=window;
+            }
             var ring=external?new SignalRing(window):null;
             long n=0,head=0;
             var fitOsc=new Oscillator(Turn*f/fs);
@@ -542,7 +552,8 @@ namespace Ni9239
                 summary["localNoisePsd"]=Optional(incoherent?search.PowerPsd:search.LocalNoise*duration);
                 summary["localNoiseRms"]=Optional(Math.Sqrt(search.LocalNoise));
             }
-            if(incoherent)summary["segmentSeconds"]=search.PowerWidth/s.Rate;
+            summary["segmentSeconds"]=acc.SegmentPoints/s.Rate;
+            if(external)summary["trackingSeconds"]=acc.TrackingPoints/s.Rate;
             summary["noiseModel"]=incoherent && Finite(search.PowerPsd)?"Segment Hann local median PSD, stationary noise approximation.":mode=="search"?"Maximum of segment differences and local Hann median, stationary noise approximation.":"Independent half-segment differences, stationary noise approximation; drift or correlated noise can bias estimates.";
 
             var result=new AnalysisResult{Kind="lockin",Summary=summary};

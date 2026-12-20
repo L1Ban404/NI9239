@@ -33,6 +33,17 @@ namespace Ni9239
         public string XLabel = "时间 / s", YLabel = "电压 / V", Caption = "等待采集";
         public string RightYLabel { get; set; }
         public double Zoom = 1, Pan = 0;
+        private Bitmap layer;
+        private bool stale=true;
+        private double paintedZoom,paintedPan;
+        private readonly Timer promoteTimer=new Timer{Interval=SystemInformation.DoubleClickTime};
+        internal event Action Promote;
+        internal bool Thumbnail;
+        private bool pressed;
+        private Point press;
+        private void Changed(){stale=true;Invalidate();}
+        protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);Changed();}
+        internal void ClearPointer(){hasCursor=pressed=false;promoteTimer.Stop();Invalidate();}
         private Point cursor;
         private bool hasCursor;
         private RectangleF lastPlot, dragPlot;
@@ -62,7 +73,11 @@ namespace Ni9239
                 ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
             BackColor = Color.White;
             Dock = DockStyle.Fill;
-            MinimumSize = new Size(250, 150);
+            MinimumSize = Size.Empty;
+            promoteTimer.Tick+=delegate{
+                promoteTimer.Stop();
+                if(Thumbnail && Visible && !IsInteracting && Promote!=null)Promote();
+            };
             AccessibleName = "信号图";
             TabStop = true;
             SetStyle(ControlStyles.Selectable, true);
@@ -86,11 +101,12 @@ namespace Ni9239
                 manualView = false; Zoom = appliedZoom = 1; Pan = appliedPan = 0;
                 history.Clear(); plotReady = false;
             }
-            Invalidate();
+            Changed();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            if(Math.Abs(e.X-press.X)>3 || Math.Abs(e.Y-press.Y)>3)pressed=false;
             base.OnMouseMove(e); cursor = e.Location; hasCursor = true;
             if (drag != DragKind.None && plotReady)
             {
@@ -115,6 +131,9 @@ namespace Ni9239
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e); Focus();
+            promoteTimer.Stop();
+            pressed=Thumbnail && e.Clicks==1 && e.Button==MouseButtons.Left;
+            press=e.Location;
             if (!plotReady || !lastPlot.Contains(e.Location) || e.Clicks > 1) return;
             if (e.Button != MouseButtons.Left && e.Button != MouseButtons.Right && e.Button != MouseButtons.Middle) return;
             dragStart = dragEnd = e.Location; dragRange = CurrentView(); dragPlot = lastPlot;
@@ -125,6 +144,9 @@ namespace Ni9239
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if(pressed && e.Button==MouseButtons.Left && ClientRectangle.Contains(e.Location) &&
+                Math.Abs(e.X-press.X)<=3 && Math.Abs(e.Y-press.Y)<=3)promoteTimer.Start();
+            pressed=false;
             if (drag == DragKind.None) return;
             DragKind finished = drag; dragEnd = ClampToPlot(e.Location);
             Viewport before = dragRange;
@@ -171,7 +193,7 @@ namespace Ni9239
             if (ApplyView(changed)) PushHistory(before);
         }
         protected override void OnDoubleClick(EventArgs e)
-        { base.OnDoubleClick(e); ResetView(); }
+        { base.OnDoubleClick(e); ClearPointer(); ResetView(); }
         protected override bool IsInputKey(Keys keyData)
         {
             Keys key = keyData & Keys.KeyCode;
@@ -187,9 +209,9 @@ namespace Ni9239
             { previousItem.Enabled = history.Count > 0; navigationMenu.Show(this, new Point(20, 20)); e.Handled = e.SuppressKeyPress = true; }
         }
         protected override void OnResize(EventArgs e)
-        { base.OnResize(e); plotReady = false; }
+        { base.OnResize(e); plotReady = false; stale=true;hasCursor=false; }
         protected override void Dispose(bool disposing)
-        { if (disposing) navigationMenu.Dispose(); base.Dispose(disposing); }
+        { if (disposing) {navigationMenu.Dispose();promoteTimer.Dispose();if(layer!=null)layer.Dispose();} base.Dispose(disposing); }
 
         public void ResetView()
         {
@@ -197,7 +219,7 @@ namespace Ni9239
             if (plotReady && (manualView || Zoom != 1 || Pan != 0)) PushHistory(CurrentView());
             manualView = false; Zoom = appliedZoom = 1; Pan = appliedPan = 0;
             lastView = fullRange;
-            Invalidate();
+            Changed();
         }
         public void PreviousView()
         {
@@ -206,7 +228,7 @@ namespace Ni9239
             Viewport previous = history[history.Count - 1]; history.RemoveAt(history.Count - 1);
             manualView = !previous.Automatic; manualRange = previous;
             if (manualView) SynchronizeLegacy(); else { Zoom = appliedZoom = 1; Pan = appliedPan = 0; lastView = fullRange; }
-            Invalidate();
+            Changed();
         }
 
         public bool IsAutomaticView { get { return !manualView && Zoom == 1 && Pan == 0; } }
@@ -219,7 +241,7 @@ namespace Ni9239
             if (configuredX && minimum == configuredXMinimum && maximum == configuredXMaximum) return;
             CancelDrag(); configuredX = true; configuredXMinimum = minimum; configuredXMaximum = maximum;
             manualView = false; Zoom = appliedZoom = 1; Pan = appliedPan = 0;
-            history.Clear(); Invalidate();
+            history.Clear(); Changed();
         }
 
         public Dictionary<string, object> GetViewConfiguration()
@@ -243,7 +265,25 @@ namespace Ni9239
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            Graphics g = e.Graphics;
+            if(Width<=0 || Height<=0)return;
+            if(layer==null || layer.Size!=ClientSize || Math.Abs(layer.HorizontalResolution-e.Graphics.DpiX)>.1f)
+            {
+                if(layer!=null)layer.Dispose();
+                layer=new Bitmap(Width,Height);
+                layer.SetResolution(e.Graphics.DpiX,e.Graphics.DpiY);
+                stale=true;
+            }
+            if(stale || paintedZoom!=Zoom || paintedPan!=Pan)
+            {
+                using(var surface=Graphics.FromImage(layer))PaintLayer(surface,Width,Height,false);
+                paintedZoom=Zoom;paintedPan=Pan;stale=false;
+            }
+            e.Graphics.DrawImageUnscaled(layer,0,0);
+            if(plotReady)PaintPointer(e.Graphics);
+        }
+
+        private void PaintLayer(Graphics g,int Width,int Height,bool exporting)
+        {
             plotReady = false;
             GraphicsState original = g.Save();
             try
@@ -252,26 +292,24 @@ namespace Ni9239
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float scale = Math.Max(.75f, g.DpiX / 96f);
-                float pad = 9 * scale;
+                float pad = 5 * scale;
                 using (Font numberFont = new Font("Segoe UI", Math.Max(8, Font.SizeInPoints - .5f)))
                 using (Font titleFont = new Font(Font, FontStyle.Bold))
                 {
                     float line = (float)Math.Ceiling(Font.GetHeight(g)) + 2 * scale;
                     float tickLine = (float)Math.Ceiling(numberFont.GetHeight(g)) + 2 * scale;
                     float available = Math.Max(1, Width - 2 * pad);
-                    bool compact = Height < 225 * scale;
+                    bool compact = Height < 190 * scale;
                     float headerBottom = pad;
                     float headerWidth = available;
-                    if (Controls.Count > 0) headerWidth = Math.Max(1, available - 80 * scale);
+                    if (!exporting && Controls.Count > 0) headerWidth = Math.Max(1, available - 63 * scale);
                     bool anyCurves = Curves != null && Curves.Count > 0;
-                    if (!compact || !anyCurves)
-                    {
-                        DrawText(g, Caption, titleFont, Ink,
-                            new RectangleF(pad, headerBottom, headerWidth, line));
-                        headerBottom += line + 6 * scale;
-                    }
-                    headerBottom += DrawLegend(g, pad, headerBottom, headerWidth, line, scale, compact);
-
+                    string title=exporting?Caption:Controls.Count>0?"时域":"";
+                    float labelWidth=title.Length==0?0:Math.Min(headerWidth*.48f,Measure(g,title,titleFont).Width+10*scale);
+                    if(title.Length>0)DrawText(g,title,titleFont,Ink,new RectangleF(pad,headerBottom,labelWidth,line));
+                    bool combine=compact && anyCurves && Curves.Count==1;
+                    float legend=combine?0:DrawLegend(g,pad+labelWidth,headerBottom,headerWidth-labelWidth,line,scale,true);
+                    headerBottom+=Math.Max(legend,!combine && title.Length>0?line+3*scale:0);
                     double xmin, xmax, ymin, ymax;
                     bool hasData = GetDataBounds(out xmin, out xmax, out ymin, out ymax);
                     if (!hasData)
@@ -281,21 +319,10 @@ namespace Ni9239
                         return;
                     }
 
-                    // Labels occupy their own rows; the plot never shares space with title, legend or units.
-                    float top = headerBottom + line + 8 * scale;
-                    float bottomSpace = tickLine + line + 18 * scale;
-                    bool showYTitle = true, showXTitle = true;
-                    float minimumPlot = Math.Max(24 * scale, tickLine * 1.5f);
-                    if (Height - top - bottomSpace < minimumPlot)
-                    {
-                        showYTitle = false;
-                        top = headerBottom + tickLine / 2 + 8 * scale;
-                    }
-                    if (Height - top - bottomSpace < minimumPlot)
-                    {
-                        showXTitle = false;
-                        bottomSpace = tickLine + 15 * scale;
-                    }
+                    float top = headerBottom + tickLine/2 + 3*scale;
+                    float bottomSpace=tickLine+8*scale;
+                    bool showYTitle=!compact;
+                    top+=showYTitle?line:tickLine;
                     float plotHeight = Math.Max(1, Height - top - bottomSpace);
                     int yIntervals = Math.Max(1, Math.Min(6, (int)(plotHeight / (tickLine + 17 * scale))));
                     AxisTicks yt = FitYTicks(ymin, ymax, yIntervals, plotHeight, tickLine, scale);
@@ -314,9 +341,25 @@ namespace Ni9239
                     AxisTicks xt = FitXTicks(g, numberFont, xmin, xmax, plot.Width, scale);
                     if(LogFrequency){xt.Offset=0;xt.Exponent=0;for(int j=0;j<xt.Values.Count;j++)xt.Labels[j]=Math.Pow(10,xt.Values[j]).ToString("G12",Inv);}
 
+                    if(!showYTitle)
+                    {
+                        // A compact panel must still explain tick units and offsets.
+                        string axes=AxisTitle(YLabel,yt)+"   ·   "+AxisTitle(XLabel,xt);
+                        float offset=combine?labelWidth:0;
+                        if(combine)
+                        {
+                            string name=Curves[0].Name;
+                            if(Measure(g,name+"    "+axes,numberFont).Width<headerWidth-offset)
+                                axes=name+"    "+axes;
+                        }
+                        DrawText(g,axes,numberFont,combine?Curves[0].Color:Muted,
+                            new RectangleF(pad+offset,headerBottom,combine?headerWidth-offset:available,tickLine));
+                    }
                     if (showYTitle)
                     {
-                        float axisWidth = hasRightAxis ? (available - 12 * scale) / 2 : available;
+                        float axisWidth = hasRightAxis ? (available - 12 * scale) / 2 : available*.66f;
+                        if(!hasRightAxis)DrawText(g, AxisTitle(XLabel,xt), Font, Muted,
+                            new RectangleF(pad+axisWidth,headerBottom+2*scale,available-axisWidth,line),StringAlignment.Far);
                         DrawText(g, AxisTitle(YLabel, yt), Font, Muted,
                             new RectangleF(pad, headerBottom + 2 * scale, axisWidth, line));
                         if (hasRightAxis) DrawText(g, AxisTitle(RightYLabel ?? "右轴", rightTicks), Font, Muted,
@@ -350,38 +393,53 @@ namespace Ni9239
                         }
                         g.DrawRectangle(framePen, plot.X, plot.Y, plot.Width, plot.Height);
                     }
-                    if (showXTitle) DrawText(g, AxisTitle(XLabel, xt), Font, Muted,
-                        new RectangleF(plot.Left, plot.Bottom + tickLine + 10 * scale, plot.Width, line),
-                        StringAlignment.Center);
+
 
                     GraphicsState clipped = g.Save();
                     try
                     {
                         g.SetClip(plot);
                         DrawCurves(g, plot, xmin, xmax, ymin, ymax, rightMin, rightMax, scale);
-                        if (drag == DragKind.Rectangle && dragMoved)
-                        {
-                            RectangleF selection = SelectionRectangle();
-                            using (Brush fill = new SolidBrush(Color.FromArgb(30, 37, 99, 235))) g.FillRectangle(fill, selection);
-                            using (Pen outline = new Pen(Color.FromArgb(37, 99, 235), Math.Max(1, scale)))
-                            { outline.DashStyle = DashStyle.Dash; g.DrawRectangle(outline, selection.X, selection.Y, selection.Width, selection.Height); }
-                        }
-                        else if (hasCursor && drag == DragKind.None && plot.Contains(cursor))
-                        {
-                            using (Pen crosshair = new Pen(Color.FromArgb(115, 130, 150), Math.Max(1, scale)))
-                            {
-                                crosshair.DashStyle = DashStyle.Dot;
-                                g.DrawLine(crosshair, cursor.X, plot.Top, cursor.X, plot.Bottom);
-                                g.DrawLine(crosshair, plot.Left, cursor.Y, plot.Right, cursor.Y);
-                            }
-                        }
                     }
                     finally { g.Restore(clipped); }
-                    if (hasCursor && drag == DragKind.None && plot.Contains(cursor))
-                        DrawCursor(g, numberFont, plot, xmin, xmax, ymin, ymax, rightMin, rightMax, tickLine, scale);
                 }
             }
             finally { g.Restore(original); }
+        }
+
+        private void PaintPointer(Graphics g)
+        {
+            RectangleF plot=lastPlot;
+            if(!hasCursor && drag!=DragKind.Rectangle)return;
+            float scale=Math.Max(.75f,g.DpiX/96f);
+            GraphicsState clipped=g.Save();
+            try
+            {
+                g.SetClip(plot);
+                if (drag == DragKind.Rectangle && dragMoved)
+                {
+                    RectangleF selection = SelectionRectangle();
+                    using (Brush fill = new SolidBrush(Color.FromArgb(30, 37, 99, 235))) g.FillRectangle(fill, selection);
+                    using (Pen outline = new Pen(Color.FromArgb(37, 99, 235), Math.Max(1, scale)))
+                    { outline.DashStyle = DashStyle.Dash; g.DrawRectangle(outline, selection.X, selection.Y, selection.Width, selection.Height); }
+                }
+                else if (hasCursor && drag == DragKind.None && plot.Contains(cursor))
+                {
+                    using (Pen crosshair = new Pen(Color.FromArgb(115, 130, 150), Math.Max(1, scale)))
+                    {
+                        crosshair.DashStyle = DashStyle.Dot;
+                        g.DrawLine(crosshair, cursor.X, plot.Top, cursor.X, plot.Bottom);
+                        g.DrawLine(crosshair, plot.Left, cursor.Y, plot.Right, cursor.Y);
+                    }
+                }
+            }
+            finally { g.Restore(clipped); }
+            if(hasCursor && drag==DragKind.None && plot.Contains(cursor))
+            {
+                using(var numberFont=new Font("Segoe UI",Math.Max(8,Font.SizeInPoints-.5f)))
+                    DrawCursor(g,numberFont,plot,lastView.Left,lastView.Right,lastView.Bottom,lastView.Top,
+                        lastView.RightBottom,lastView.RightTop,numberFont.GetHeight(g)+2*scale,scale);
+            }
         }
 
         private bool GetDataBounds(out double xmin, out double xmax, out double ymin, out double ymax)
@@ -457,7 +515,8 @@ namespace Ni9239
         {
             double range = maximum - minimum;
             if (!Finite(range)) return false;
-            double padding = range > 0 ? range * .08 : Math.Max(1e-12, Math.Abs(minimum) * .05);
+            // Do not magnify floating-point roundoff into apparent signal drift.
+            double padding = range > Math.Abs(minimum)*1e-10 ? range * .08 : Math.Max(1e-12, Math.Abs(minimum) * .05);
             if (minimum == 0 && maximum == 0) padding = 1e-6;
             minimum -= padding; maximum += padding;
             return Finite(minimum) && Finite(maximum) && maximum > minimum;
@@ -477,7 +536,7 @@ namespace Ni9239
                 !LimitAxis(ref requested.Bottom, ref requested.Top, fullRange.Bottom, fullRange.Top) ||
                 !LimitAxis(ref requested.RightBottom, ref requested.RightTop, fullRange.RightBottom, fullRange.RightTop)) return false;
             requested.Automatic = false; manualRange = requested; manualView = true;
-            SynchronizeLegacy(); Invalidate(); return true;
+            SynchronizeLegacy(); Changed(); return true;
         }
         private static bool LimitAxis(ref double min, ref double max, double dataMin, double dataMax)
         {
@@ -523,7 +582,7 @@ namespace Ni9239
                 manualRange = dragRange; manualView = !dragRange.Automatic;
                 if (manualView) SynchronizeLegacy(); else { Zoom = appliedZoom = 1; Pan = appliedPan = 0; lastView = fullRange; }
             }
-            Capture = false; Cursor = Cursors.Default; Invalidate();
+            Capture = false; Cursor = Cursors.Default; Changed();
         }
 
         private float DrawLegend(Graphics g, float left, float top, float width, float line, float scale, bool compact)
@@ -551,7 +610,7 @@ namespace Ni9239
                 DrawText(g, c.Name ?? "", Font, Muted,
                     new RectangleF(x + 21 * scale, y, Math.Max(1, cell - 29 * scale), line));
             }
-            return rows * (line + 3 * scale) + 6 * scale;
+            return rows * (line + 2 * scale);
         }
 
         private void DrawEmpty(Graphics g, RectangleF area, float line, float scale, bool hasCurves)
@@ -571,39 +630,60 @@ namespace Ni9239
                     StringAlignment.Center);
         }
 
+        static int LowerBound(double[] x,int count,double value)
+        {
+            int lo=0,hi=count;
+            while(lo<hi){int mid=lo+(hi-lo)/2;if(x[mid]<value)lo=mid+1;else hi=mid;}
+            return lo;
+        }
+
         private void DrawCurves(Graphics g, RectangleF plot, double xmin, double xmax, double ymin, double ymax,
             double rightMin, double rightMax, float scale)
         {
             foreach (Curve c in Curves)
             {
                 if (c == null || c.X == null || c.Y == null) continue;
-                using (Pen pen = new Pen(c.Color, 1.25f * scale))
+                using (Pen pen = new Pen(c.Color, 1.55f * scale))
                 {
                     // One min/max envelope per pixel retains narrow spikes without drawing millions of lines.
-                    int previousX = -1;
+                    double previousX = -1;
                     float low = 0, high = 0, lastY = 0;
                     bool active = false;
                     int count = Math.Min(c.X.Length, c.Y.Length);
-                    for (int i = 0; i < count; i++)
+                    // Analysis series are ordered by X. Keep the neighbours
+                    // on each side for clipping across a narrow zoom window.
+                    int begin=Math.Max(0,LowerBound(c.X,count,xmin)-1);
+                    int end=Math.Min(count,LowerBound(c.X,count,xmax)+2);
+                    if(end-begin==1 && Finite(c.X[begin]) && Finite(c.Y[begin]))
+                    {
+                        float px=MapX(c.X[begin],xmin,xmax,plot);
+                        float py=MapY(c.Y[begin],c.RightAxis?rightMin:ymin,c.RightAxis?rightMax:ymax,plot);
+                        if(plot.Contains(px,py))g.DrawEllipse(pen,px-2*scale,py-2*scale,4*scale,4*scale);
+                    }
+                    bool dense=end-begin>plot.Width*5;
+                    for (int i = begin; i < end; i++)
                     {
                         if (!Finite(c.X[i]) || !Finite(c.Y[i]))
                         {
-                            if (active) DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
+                            if (active && low!=high) DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
                             active = false; previousX = -1; continue;
                         }
-                        if (c.X[i] < xmin || c.X[i] > xmax) continue;
-                        int x = (int)Math.Round(MapX(c.X[i], xmin, xmax, plot));
+                        double x = MapX(c.X[i], xmin, xmax, plot);
+                        if(dense)x=Math.Round(x);
                         float y = MapY(c.Y[i], c.RightAxis ? rightMin : ymin, c.RightAxis ? rightMax : ymax, plot);
                         if (active && x == previousX)
                         { low = Math.Min(low, y); high = Math.Max(high, y); lastY = y; }
                         else
                         {
                             if (active)
-                            { DrawClippedLine(g, pen, previousX, low, previousX, high, plot); DrawClippedLine(g, pen, previousX, lastY, x, y, plot); }
+                            {
+                                if(low!=high)DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
+                                DrawClippedLine(g, pen, previousX, lastY, x, y, plot);
+                            }
                             previousX = x; low = high = lastY = y; active = true;
                         }
                     }
-                    if (active) DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
+                    if (active && low!=high) DrawClippedLine(g, pen, previousX, low, previousX, high, plot);
                 }
             }
         }
@@ -656,7 +736,17 @@ namespace Ni9239
             }
             float width = Math.Min(plot.Width - 8 * scale, Math.Max(Measure(g, x, font).Width, Measure(g, y, font).Width) + 20 * scale);
             float height = 2 * line + 12 * scale;
-            if (width < 30 * scale || plot.Height < height + 8 * scale) return;
+            if (width < 30 * scale) return;
+            if (plot.Height < height + 8 * scale)
+            {
+                string text=x+"   "+y;
+                float smallWidth=Math.Min(plot.Width,Measure(g,text,font).Width+8*scale);
+                float leftEdge=cursor.X>plot.Left+plot.Width/2?plot.Left:plot.Right-smallWidth;
+                var bounds=new RectangleF(leftEdge,plot.Top,smallWidth,line);
+                using(var white=new SolidBrush(Color.FromArgb(230,255,255,255)))g.FillRectangle(white,bounds);
+                DrawText(g,text,font,Ink,bounds);
+                return;
+            }
             float left = cursor.X + 14 * scale;
             if (left + width > plot.Right - 4 * scale) left = cursor.X - width - 14 * scale;
             left = Math.Max(plot.Left + 4 * scale, Math.Min(plot.Right - width - 4 * scale, left));
@@ -805,18 +895,18 @@ namespace Ni9239
 
         public void SavePng(string path)
         {
-            bool restoreCursor = hasCursor;
+            RectangleF screenPlot=lastPlot;
+            bool ready=plotReady;
+            Viewport screenView=lastView;
             try
             {
-                hasCursor = false;
-                using (Bitmap bitmap = new Bitmap(Math.Max(1, Width), Math.Max(1, Height)))
+                using(Bitmap bitmap=new Bitmap(Math.Max(1280,Width),Math.Max(620,Height)))
                 {
-                    using (Graphics graphics = CreateGraphics()) bitmap.SetResolution(graphics.DpiX, graphics.DpiY);
-                    DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
-                    bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    using(Graphics g=Graphics.FromImage(bitmap))PaintLayer(g,bitmap.Width,bitmap.Height,true);
+                    bitmap.Save(path,System.Drawing.Imaging.ImageFormat.Png);
                 }
             }
-            finally { hasCursor = restoreCursor; Invalidate(); }
+            finally {lastPlot=screenPlot;plotReady=ready;lastView=screenView;}
         }
     }
 }

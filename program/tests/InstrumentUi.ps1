@@ -1,0 +1,190 @@
+﻿param([string]$Exe="$PSScriptRoot/../NI9239.exe",[switch]$Baseline)
+# Windows PowerShell -STA. No mouse movement, recording hardware or real input files required.
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path $Exe))
+function ReadField($name,$owner=$window) {
+    $owner.GetType().GetField($name,36).GetValue($owner)
+}
+function WaitAnalysis {
+    for($i=0;$i -lt 500;$i++){
+        [Windows.Forms.Application]::DoEvents()
+        if(!(ReadField analysisPending) -and !(ReadField busy)){break}
+        Start-Sleep -Milliseconds 20
+    }
+    if($i -eq 500 -or (ReadField automaticError)){throw "Analysis failed $(ReadField automaticError)"}
+}
+function PlotRectangle($plot){
+    $bitmap=[Drawing.Bitmap]::new($plot.Width,$plot.Height)
+    try{$plot.DrawToBitmap($bitmap,$plot.ClientRectangle)}finally{$bitmap.Dispose()}
+    ReadField lastPlot $plot
+}
+function PromotePlot([int]$index){
+    $window.GetType().GetMethod('Promote',36).Invoke($window,@($index))
+    [Windows.Forms.Application]::DoEvents()
+    if((ReadField mainPlot) -ne $index){throw 'Promotion failed'}
+}
+function Gesture($control,$method,$button,$x,$y,$delta=0){
+    $event=[Windows.Forms.MouseEventArgs]::new($button,1,$x,$y,$delta)
+    $control.GetType().GetMethod($method,36).Invoke($control,@($event))
+}
+$dir=New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('ni-ui-'+[guid]::NewGuid()))
+try{
+    $s=[Ni9239.SessionInfo]::new()
+    $s.Directory=$dir.FullName
+    $s.Rate=$s.RateRequested=2048
+    $s.Source='hardware'
+    $s.Device='synthetic'
+    $s.Format='bin'
+    $b=[Ni9239.SampleBlock]::new()
+    $b.Rate=$s.Rate
+    $b.Count=10240
+    $b.Data=[double[]]::new(4*$b.Count)
+    for($i=0;$i -lt $b.Count;$i++){
+        $b.Data[4*$i]=[Math]::Sin(2*[Math]::PI*50*$i/$s.Rate)
+        $b.Data[4*$i+1]=2
+        $b.Data[4*$i+2]=[Math]::Cos(2*[Math]::PI*50*$i/$s.Rate)
+        $b.Data[4*$i+3]=$i/10000
+    }
+    $writer=$assembly.GetType('Ni9239.SessionWriter').GetConstructors(36)[0].Invoke(@($s))
+    try{$writer.GetType().GetMethod('Write',36).Invoke($writer,@($b))}finally{$writer.Dispose()}
+    foreach($scale in 1,1.25,1.5){
+        $window=$assembly.CreateInstance('Ni9239.MainWindow')
+        try{
+            $window.StartPosition='Manual'
+            $window.Location=[Drawing.Point]::new(-9000,-9000)
+            $window.ShowInTaskbar=$false
+            $window.Show()
+            if($scale -ne 1){
+                $window.AutoScaleMode='None'
+                $window.Scale([Drawing.SizeF]::new($scale,$scale))
+                $window.Font=[Drawing.Font]::new($window.Font.FontFamily,9.5*$scale)
+            }
+            if(!$Baseline){
+                $recommend=$window.GetType().GetMethod('RecommendSampling',36)
+                $callArgs=[object[]]@([double]0,[double]0)
+                $null=$recommend.Invoke($window,$callArgs)
+                if($callArgs[0] -ne 0 -or $callArgs[1] -ne 0){throw 'Advice without a target'}
+            }
+            $stats=ReadField statistics
+            foreach($ch in 0,1,2,3){
+                (ReadField channel).SelectedIndex=$ch
+                (ReadField stats).Checked=$true
+            }
+            (ReadField channel).SelectedIndex=0
+            (ReadField visible).Checked=$true
+            (ReadField psd).Checked=$true
+            (ReadField method).SelectedIndex=1
+            (ReadField frequency).Value=50
+            (ReadField lockVisible).Checked=$true
+            $window.GetType().GetMethod('ApplySession',36).Invoke($window,@($s,$false))
+            WaitAnalysis
+            foreach($width in 1080,1420){
+                $height=if($width -eq 1080){680}else{960}
+                $window.Size=[Drawing.Size]::new($width*$scale,$height*$scale)
+                [Windows.Forms.Application]::DoEvents()
+                $areas=foreach($name in 'timePlot','frequencyPlot','lockPlot'){
+                    $plot=ReadField $name
+                    $rect=PlotRectangle $plot
+                    if(!$Baseline -and ($rect.Height -lt 16 -or $rect.Width -lt 100)){throw "$name $rect"}
+                    [int]($rect.Width*$rect.Height)
+                }
+                "scale $scale width $width plot areas $areas"
+                if($Baseline){continue}
+                foreach($check in (ReadField acquisitionChecks)){
+                    if($check.Right -gt $check.Parent.Width){throw 'Channel clipped'}
+                }
+                if($stats.Rows[1].Cells[11].Value -ne '区间' -or $stats.Rows[0].Cells[11].Value -ne '整周期' -or
+                   $stats.Rows[1].Cells[4].Value -ne 2 -or $stats.Rows[1].Cells[2].Value -ne '—'){throw 'Interval display'}
+                if($stats.DisplayedRowCount($false) -lt 4){throw "Only $($stats.DisplayedRowCount($false)) statistics rows"}
+                if($stats.GetCellDisplayRectangle(10,0,$true).Width -le 0){throw 'Unit outside viewport'}
+            }
+            if($Baseline){continue}
+            $null=$recommend.Invoke($window,$callArgs)
+            if($callArgs[0] -le 0 -or $callArgs[1] -lt .64 -or (ReadField rate).Text -ne '50000' -or
+               (ReadField seconds).Value -ne 5){throw 'Advice modified sampling inputs or missed the target'}
+            $old=ReadField lastLock
+            $auto=ReadField automatic
+            $actual=ReadField effective
+            $resolution=ReadField resolution
+            if(!$auto[$resolution].Checked -or $actual[$resolution].Text -notmatch 'Hz'){throw 'No effective spacing'}
+            $auto[$resolution].Checked=$false
+            $resolution.Text='0.75'
+            $window.GetType().GetMethod('CommitResolution',36).Invoke($window,@())
+            $auto[$resolution].Checked=$true
+            $auto[$resolution].Checked=$false
+            if($resolution.Text -ne '0.75'){throw 'Manual value lost'}
+            WaitAnalysis
+            if(![Object]::ReferenceEquals($old,(ReadField lastLock))){throw 'Unrelated tone recomputed'}
+            $data=ReadField displayedData
+            (ReadField frequency).Value=50.05
+            WaitAnalysis
+            if(![Object]::ReferenceEquals($data,(ReadField displayedData))){throw 'Unrelated spectrum recomputed'}
+            (ReadField from).Value=1
+            (ReadField to).Value=4
+            (ReadField to).Value=3
+            WaitAnalysis
+            foreach($kind in 'data','lockin'){
+                if((ReadField results)[$kind].Summary.channels[0].sampleCount -ne 4096){throw "$kind stale interval"}
+            }
+            $rows=(ReadField results)['data'].Summary.channels
+            if($rows[0].statisticsScope -ne 'cycle' -or $rows[1].statisticsScope -ne 'interval'){throw 'Stale scope'}
+            $files=(ReadField results)['data'].OutputFiles
+            $csv=$files | Where-Object {$_ -match 'statistics.csv$'} | Select-Object -First 1
+            $exported=Import-Csv -LiteralPath $csv
+            if($exported[1].interval_rms -ne 2 -or $exported[1].cycle_rms -or $exported[1].frequency_Hz -or
+               $exported[0].selected_samples -ne 4096){throw 'Stale result CSV'}
+            $rev=ReadField configurationRevision
+            $plot=ReadField frequencyPlot
+            $rect=PlotRectangle $plot
+            $x=$rect.Left+$rect.Width/2
+            $y=$rect.Top+$rect.Height/2
+            Gesture $plot OnMouseWheel None $x $y 120
+            $view=$plot.GetViewConfiguration()
+            if($view.automatic){throw 'Wheel zoom failed'}
+            Gesture $plot OnMouseDown Left $x $y
+            Gesture $plot OnMouseUp Left $x $y
+            Start-Sleep -Milliseconds ([Windows.Forms.SystemInformation]::DoubleClickTime+60)
+            [Windows.Forms.Application]::DoEvents()
+            if((ReadField mainPlot) -ne 1){throw 'Chart click did not promote'}
+            PromotePlot 2
+            PromotePlot 0
+            $view2=$plot.GetViewConfiguration()
+            if($view2.xMinimum -ne $view.xMinimum -or $view2.xMaximum -ne $view.xMaximum){throw 'Viewport changed'}
+            $dragRect=PlotRectangle $plot
+            $x=$dragRect.Left+10
+            $y=$dragRect.Top+4
+            Gesture $plot OnMouseDown Left $x $y
+            Gesture $plot OnMouseMove Left ($x+40) ($y+18)
+            Gesture $plot OnMouseUp Left ($x+40) ($y+18)
+            if((ReadField promoteTimer $plot).Enabled){throw 'A drag promoted a thumbnail'}
+            $plot.SavePng((Join-Path $s.Directory 'spectrum.png'))
+            $png=[Drawing.Image]::FromFile((Join-Path $s.Directory 'spectrum.png'))
+            try{if($png.Width -lt 1280 -or $png.Height -lt 620){throw 'Thumbnail exported'}}finally{$png.Dispose()}
+            (ReadField linearY).Checked=$true
+            (ReadField moreColumns).PerformClick()
+            if(!$stats.Columns[1].Visible -or !$stats.Columns[8].Visible){throw 'Details not shown'}
+            (ReadField moreColumns).PerformClick()
+            if((ReadField configurationRevision) -ne $rev){throw 'Display operation triggered analysis'}
+            $legacy='{"analyses":{"data":{"Kind":"data","ChannelSettings":[{"Channel":0,"StatsEnabled":true,"PsdEnabled":true,"SpectrumMode":"points","FftSize":512,"Overlap":0.25}]},"lockin":{"Kind":"lockin","MeasurementChannels":[{"Channel":0,"Enabled":true,"Frequency":50,"Method":"fixed","SegmentSeconds":0.5}]}}}'
+            $window.GetType().GetMethod('ApplyAnalysisConfig',36).Invoke($window,@($legacy))
+            WaitAnalysis
+            if($auto[(ReadField fftSize)].Checked -or $auto[(ReadField overlap)].Checked -or
+                $auto[(ReadField segmentTime)].Checked -or (ReadField fftSize).Value -ne 512 -or
+                (ReadField segmentTime).Value -ne .5 -or (ReadField overlap).Value -ne 25){throw 'Legacy manual values lost'}
+            $auto[(ReadField segmentTime)].Checked=$true
+            $auto[(ReadField fftSize)].Checked=$true
+            (ReadField channel).SelectedIndex=1
+            (ReadField channel).SelectedIndex=0
+            if(!$auto[(ReadField fftSize)].Checked){throw 'Channel switch lost automatic mode'}
+            $auto[(ReadField fftSize)].Checked=$false
+            if((ReadField fftSize).Value -ne 512){throw 'Channel switch lost last manual FFT size'}
+            WaitAnalysis
+            "PASS layout, mixed statistics, automatic parameters, dependency reuse, switching and export ($scale)"
+        }finally{$window.Close();$window.Dispose()}
+    }
+}finally{
+    if($dir.Parent.FullName -eq (Get-Item -LiteralPath $env:TEMP).FullName -and $dir.Name -like 'ni-ui-*'){
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+}

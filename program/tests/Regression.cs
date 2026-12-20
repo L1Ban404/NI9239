@@ -105,6 +105,13 @@ class Regression
                 string[] lines=File.ReadAllLines(Path.Combine(folder,"statistics.csv"));
                 var header=lines[0].Split(',');
                 var values=lines[1].Split(',');
+                string[] constant=lines[2].Split(',');
+                Check((string)dc["statisticsScope"]=="interval" && (string)row["statisticsScope"]=="cycle" &&
+                    (double)dc["intervalMean"]==.5 && (double)dc["intervalRms"]==.5 && (double)dc["intervalAcRms"]==0 &&
+                    constant[Array.IndexOf(header,"statistics_scope")]=="interval" &&
+                    constant[Array.IndexOf(header,"interval_rms")]==AnalysisEngine.Number(.5) &&
+                    constant[Array.IndexOf(header,"interval_ac_equivalent_peak")]==AnalysisEngine.Number(0) &&
+                    constant.Length==header.Length,"cycle and interval columns remain independent "+psd);
                 Check((long)row["cycleCount"]==2 && Math.Abs((double)row["frequencyHz"]-53.27)<1e-4 &&
                     Math.Abs((double)row["meanV"]-1.25)<1e-5 &&
                     (psd ? Math.Abs((double)row["peakFrequencyHz"]-60)<1e-5 : row["peakFrequencyHz"]==null) &&
@@ -124,6 +131,44 @@ class Regression
     {
         const int fs=50000,n=2500;
         const double hz=53.27;
+        double worst=0;
+        foreach(int length in new[]{4095,4096,4097,8191,8192,8193,12287,12288,12289})
+            for(int phase=0;phase<8;phase++)
+            {
+                var test=Cycle(Enumerable.Range(0,length).Select(i=>Math.Sin(2*Math.PI*hz*i/fs+.25+phase*Math.PI/4)
+                    +.05*Math.Sin(2*Math.PI*(fs/3.0-50)*i/fs)).ToArray(),fs);
+                worst=Math.Max(worst,Math.Abs(test.Frequency-hz));
+            }
+        Check(worst<.01,"interference sweep, 72 trials, worst Hz error "+worst);
+        foreach(int index in new[]{500,1350,2000})
+        {
+            double[] signal=Enumerable.Range(0,n).Select(i=>Math.Sin(2*Math.PI*hz*i/fs+.25)).ToArray();
+            signal[index]=3;
+            var spike=Cycle(signal,fs);
+            Check(Math.Abs(spike.Frequency-hz)<.001 && spike.Max==3,"isolated transient retained, sample "+index);
+        }
+        Check(Cycle(Enumerable.Range(0,5000).Select(i=>i*.0001).ToArray(),fs).Cycles==0,"no frequency for ramp");
+        var setting=new ChannelProcessingOptions{SpectrumMode="points",FftSize=256,Overlap=.2,FrequencyMaximum=200};
+        var manual=new Spectrum(2048,8192,setting,1);
+        setting.AutoFft=setting.AutoOverlap=true;
+        var auto=new Spectrum(2048,8192,setting,1);
+        var details=new Dictionary<string,object>();auto.Describe(details);
+        Check(manual.Size==256 && auto.Size>256 && auto.Size<=8192 && (double)details["overlapFraction"]==.5 &&
+            setting.FftSize==256 && setting.Overlap==.2,"automatic FFT preserves manual and legacy settings");
+        setting.SpectrumMode="welch";setting.AutoSpacing=true;
+        setting.FrequencyMinimum=49.95;setting.FrequencyMaximum=50.05;
+        var narrow=new Spectrum(2048,20480,setting,1);
+        details.Clear();narrow.Describe(details);
+        Check((double)details["resolutionHz"]<=.101,"narrow band spacing respects target band");
+        setting.FrequencyMinimum=1;setting.FrequencyMaximum=200;
+        foreach(int samples in new[]{64,512,8192})
+        {
+            var welch=new Spectrum(2048,samples,setting,1);
+            for(int i=0;i<samples;i++)welch.Add(Math.Sin(2*Math.PI*48*i/2048),CancellationToken.None);
+            var result=welch.Finish();
+            int peak=Array.IndexOf(result.Pxx,result.Pxx.Max());
+            Check(welch.Size<=samples && result.Segments>0 && Math.Abs(result.Frequency[peak]-48)<=2048.0/welch.Size,"auto Welch "+samples);
+        }
         double df=0,dm=0,dr=0,da=0,noisy=0;
         for(int k=0;k<32;k++)
         {
@@ -143,6 +188,12 @@ class Regression
         Check(df<1e-4 && dm<1e-5 && dr<1e-5 && da<2e-5,
             "50 ms / 53.27 Hz, 32 phases, max errors Hz="+df+" mean="+dm+" RMS="+dr+" AC equivalent peak="+da);
         Check(noisy<0.02,"uniform noise +/-0.02 max Hz error "+noisy);
+        var pair=new Spectrum(2048,16384,setting,1);
+        for(int i=0;i<16384;i++)pair.Add(Math.Sin(2*Math.PI*48*i/2048)+.5*Math.Sin(2*Math.PI*56*i/2048),CancellationToken.None);
+        var peaks=pair.Finish();
+        int i48=Array.IndexOf(peaks.Frequency,48.0),i56=Array.IndexOf(peaks.Frequency,56.0);
+        Check(peaks.Segments>=6 && i48>0 && i56>0 && Math.Abs(peaks.Pxx[i48]/peaks.Pxx[i56]-4)<.001,
+            "automatic Welch resolves 48 and 56 Hz in 8 seconds");
         var square=Cycle(Enumerable.Range(0,365).Select(i=>i%100<25?4.0:0.0).ToArray(),1000);
         Check(square.Cycles==3 && Math.Abs(square.Frequency-10)<1e-10 && Math.Abs(square.Mean-1)<1e-10 &&
             Math.Abs(square.Rms-2)<1e-10 && Math.Abs(square.AcEquivalentPeak-Math.Sqrt(6))<1e-10 && Math.Abs(square.Deviation-Math.Sqrt(3))<1e-10,"25% duty square, complete periods only");
@@ -168,6 +219,8 @@ class Regression
             var r=Tone("external",10,.003,.006,angle,30,1024);
             Check(Math.Abs((double)r["peak"]-.01)<1e-7 && Math.Abs(Math.Cos((double)r["phaseDegrees"]*Math.PI/180-angle)-1)<1e-6,"reference "+angle);
         }
+        var fast=Tone("external",1000,0,0,.1,1,50000);
+        Check(Math.Abs((double)fast["peak"]-.01)<1e-7 && (double)fast["trackingSeconds"]<=.1,"automatic reference window at 1 kHz");
         var window=Tone("fixed",10,0,0,0,12,512,start:2,end:7,channelStart:3,channelEnd:9);
         Check(Convert.ToInt64(window["sampleCount"])==4*512,"tone uses common and channel interval intersection");
         var tail=Tone("fixed",10,0,0,0,12,512,start:8);

@@ -25,6 +25,7 @@ namespace Ni9239
             content.MinimumSize=new Size(302,0);content.MaximumSize=new Size(302,0);
             content.Visible=open;
             Button header=Button("",delegate{content.Visible=!content.Visible;});
+            header.BackColor=Color.FromArgb(238,244,252);header.ForeColor=Color.FromArgb(24,66,125);
             header.Margin=new Padding(3,3,3,1);header.AutoSize=false;header.Width=302;header.Height=32;header.MinimumSize=Size.Empty;header.Padding=new Padding(8,0,0,0);header.TextAlign=ContentAlignment.MiddleLeft;
             help.Bind(header,()=>(content.Visible?"收起":"展开")+title+"设置，保留当前参数。");
             header.Text=(open?"−  ":"＋  ")+title;
@@ -41,10 +42,17 @@ namespace Ni9239
             freq.Controls.Add(psd);
             psd.Margin=new Padding(3,4,8,4);
             frequencyMin.Increment=frequencyMax.Increment=.001m;
-            method.Items.AddRange(new object[]{"全记录 · 高分辨率","Welch · 目标间隔","原采样率 · 点数"});
+            method.Width=137;method.Items.AddRange(new object[]{"全记录","Welch · 间隔","原采样率 · 点数"});
             method.SelectedIndex=0;
-            Field(freq,"计算模式",method,dataControls);Field(freq,"重叠率 %",overlap,dataControls);
+            Field(freq,"计算模式",method,dataControls);AutomaticField(freq,"重叠率 %",overlap,dataControls);
             freq.Controls.SetChildIndex(method.Parent,0);freq.Controls.SetChildIndex(overlap.Parent,1);
+            freq.SetFlowBreak(method.Parent,true);
+            freq.SetFlowBreak(fftSize.Parent,true);
+            freq.SetFlowBreak(resolution.Parent,true);
+            frequencyMin.Parent.Width=frequencyMax.Parent.Width=138;
+            frequencyMin.Width=frequencyMax.Width=138;
+            frequencyMin.Parent.Controls[0].Text="频带下限 / Hz";
+            frequencyMax.Parent.Controls[0].Text="频带上限 / Hz";
             freq.SetFlowBreak(frequencyMax.Parent,true);
             freq.Controls.Add(logX);freq.Controls.Add(linearY);
             freq.Controls.SetChildIndex(psd,0);
@@ -61,6 +69,7 @@ namespace Ni9239
             psd.Text="启用 "+(editorChannel<4?"ai"+editorChannel:"f"+(editorChannel-3));
             visible.Checked=c.TimeEnabled;psd.Checked=c.PsdEnabled;stats.Checked=c.StatsEnabled;
             method.SelectedIndex=c.SpectrumMode=="points"?2:c.SpectrumMode=="welch"?1:0;
+            ToggleEditor(fftSize,c.AutoFft);ToggleEditor(resolution,c.AutoSpacing);ToggleEditor(overlap,c.AutoOverlap);
             SetNumber(fftSize,c.FftSize);SetNumber(overlap,c.Overlap*100);
             resolution.Text=(c.TargetHz>0?c.TargetHz:.01).ToString("G12",Inv);
             SyncPanels();
@@ -69,6 +78,7 @@ namespace Ni9239
         {
             c.TimeEnabled=visible.Checked;c.PsdEnabled=psd.Checked;c.StatsEnabled=stats.Checked;
             c.SpectrumMode=new[]{"full","welch","points"}[method.SelectedIndex];
+            c.AutoFft=automatic[fftSize].Checked;c.AutoSpacing=automatic[resolution].Checked;c.AutoOverlap=automatic[overlap].Checked;
             c.FftSize=(int)fftSize.Value;c.Overlap=(double)overlap.Value/100;
             double hz;
             if(double.TryParse(resolution.Text,NumberStyles.Float,Inv,out hz)&&hz>0&&Finite(hz))c.TargetHz=hz;
@@ -80,9 +90,17 @@ namespace Ni9239
                 Value(row,"resolutionHz")+" Hz  ·  ENBW "+Value(row,"enbwHz")+" Hz  ·  "+
                 Value(row,"segments")+" 段  ·  "+Value(row,"effectiveRateHz")+" S/s";
             if(row.ContainsKey("spectrumError"))text=Value(row,"spectrumError")+"  ·  "+text;
-            dataStatus.Text=text;
+            if(c==editorChannel && !analysisPending && !analyzing)
+            {
+                Actual(fftSize,row,"fftSize","点");Actual(resolution,row,"resolutionHz","Hz");
+                Actual(overlap,row,"overlapFraction","%",100);
+            }
+            string peak=Value(row,"psdPeakValid")=="True"?"  谱峰 "+BriefNumber(row,"peakFrequencyHz")+" Hz":"";
+            dataStatus.Text=row.ContainsKey("spectrumError")?Value(row,"spectrumError"):
+                ChannelName(c)+peak+"   Δf "+BriefNumber(row,"resolutionHz")+" Hz";
             string points=Value(row,"fftSize");
-            help.Bind(dataStatus,()=>dataStatus.Text==text && points!="—"?text+"  ·  "+points+" 点":dataStatus.Text);
+            string brief=dataStatus.Text;
+            help.Bind(dataStatus,()=>dataStatus.Text==brief?text+peak+(points=="—"?"":"  ·  "+points+" 点"):dataStatus.Text);
         }
         void ZoomBand()
         {
@@ -100,6 +118,7 @@ namespace Ni9239
             suppress=true;
             try{frequencyMin.Value=lo;frequencyMax.Value=hi;method.SelectedIndex=0;}
             finally{suppress=false;}
+            channelSettings[editorChannel].ExplicitBand=true;
             SaveEditor();SyncPanels();
             captureStatus.Text="已将当前通道的分析与导出范围设为 "+lo+" 至 "+hi+" Hz。";
         }
@@ -146,8 +165,8 @@ namespace Ni9239
             details.MinimumSize=Size.Empty;
             details.AutoSize=false;
             details.Size=new Size(91,28);
-            area.Resize+=delegate{details.Location=new Point(Math.Max(116,area.ClientSize.Width-170),1);};
-            details.Location=new Point(Math.Max(116,area.ClientSize.Width-170),1);
+
+            detailButton=details;
             area.Controls.Add(details);
             details.BringToFront();
             ToneMessage("等待测量");
@@ -156,6 +175,7 @@ namespace Ni9239
         void ToneMessage(string message)
         {
             toneTable.Rows.Clear();
+            toneValue.Text=message;
             AddResult("测量状态",message);
             toneTable.ClearSelection();
         }
@@ -186,6 +206,14 @@ namespace Ni9239
                     int c=Convert.ToInt32(row["channel"],Inv);
                     if(c<0||c>=lockSettings.Length||!lockSettings[c].Enabled||!Convert.ToBoolean(row["enabled"],Inv))continue;
                     bool error=row.ContainsKey("error");
+                    if(c==lockEditor || (!lockSettings[lockEditor].Enabled && c==Array.FindIndex(lockSettings,cfg=>cfg.Enabled && captureMask[cfg.Channel])))
+                    {
+                        if(c==lockEditor && !analysisPending && !analyzing)
+                        {
+                            Actual(segmentTime,row,"segmentSeconds","s");Actual(tracking,row,"trackingSeconds","s");
+                        }
+                        toneValue.Text=error?"测量无效":ChannelName(c)+"   "+BriefNumber(row,"rms")+(ResultUnit(row,c)=="1"?"":" "+ResultUnit(row,c))+"  ·  "+Value(row,"quality");
+                    }
                     string state=error?"测量无效":Value(row,"quality");
                     bool detected=state=="检出（估计）";
                     var heading=AddResult(ResultChannelName(row,c),state);
@@ -264,52 +292,140 @@ namespace Ni9239
             finally{toneTable.ResumeLayout();}
         }
 
+        readonly Label toneValue=LabelText();
+        readonly List<int> order=new List<int>();
+        readonly Button[] zoomButtons=new Button[4];
+        readonly Label[] titles=new Label[4];
+        Button detailButton,refine,moreColumns;
+        bool detailedStats,placing;
+        int mainPlot=-1;
+        SignalPlot Plot(int index){return index==0?timePlot:index==1?frequencyPlot:lockPlot;}
+
         void BuildWorkbench()
         {
-            ConfigureStatistics(); statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
-            dataStatus.Dock=DockStyle.Top;dataStatus.AutoSize=false;dataStatus.Height=29;dataStatus.AutoEllipsis=false;
+            ConfigureStatistics();statistics.Dock=DockStyle.Fill;statisticsPanel.Controls.Add(statistics);
             var frequencyArea=new Panel();
-            var refine=Button("精算当前视野",ZoomBand);refine.AutoSize=false;refine.MinimumSize=Size.Empty;
-            refine.Padding=Padding.Empty;refine.Size=new Size(132,28);refine.Location=new Point(120,1);
-            frequencyArea.Controls.Add(refine);dataControls.Add(refine);
-            frequencyArea.Resize+=delegate{refine.Left=Math.Max(120,frequencyArea.ClientSize.Width-214);};
-            refine.Left=120;refine.BringToFront();
-            help.Bind(refine,()=>!psd.Checked || frequencyPlot.Curves.Count==0?"请先启用当前通道的频谱并取得数据。":
-                "将当前通道切换到全记录模式，按图中可见频带重新计算和导出。");
-            frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);
+            refine=Button("精算视野",ZoomBand);dataControls.Add(refine);
+            help.Bind(refine,()=>!psd.Checked || frequencyPlot.Curves.Count==0?"先启用本通道的频谱并取得数据。":
+                "切换到全记录模式，按图中可见频带重新计算和导出。");
+            frequencyArea.Controls.Add(frequencyPlot);frequencyArea.Controls.Add(dataStatus);frequencyArea.Controls.Add(refine);
             var lockArea=new Panel();
-            lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);
+            lockArea.Controls.Add(lockPlot);BuildToneTable(lockArea);lockArea.Controls.Add(toneValue);
+            help.Bind(toneValue,()=>toneValue.Text+" · 选中通道的单频有效值，点击小图查看测量状态。");
+            foreach(var info in new[]{toneValue,dataStatus})
+            {
+                info.AutoSize=false;info.TextAlign=ContentAlignment.MiddleLeft;
+                info.Font=resultBold;info.ForeColor=Color.FromArgb(27,88,174);
+            }
+            moreColumns=Button("展开指标",delegate{detailedStats=!detailedStats;SetColumns();SizeStack();});
+            help.Bind(moreColumns,()=>detailedStats?"只显示核心读数。":"展开周期数、极值和峰峰值。");
+            statisticsPanel.Controls.Add(moreColumns);
+            SetColumns();
             panes.AddRange(new Control[]{timePlot,frequencyArea,lockArea,statisticsPanel});
             for(int i=0;i<panes.Count;i++)
             {
-                int index=i;var pane=panes[i];pane.Height=i==3?155:245;
-                var zoom=Button("放大",delegate{expanded=expanded==index?-1:index;mask=-1;SyncPanels();});
-                zoom.Padding=Padding.Empty;zoom.MinimumSize=Size.Empty;zoom.AutoSize=false;zoom.Size=new Size(66,28);zoom.Anchor=AnchorStyles.Right|AnchorStyles.Top;
-                pane.Padding=new Padding(0,30,0,0);pane.BackColor=Color.White;pane.Controls.Add(zoom);zoom.Location=new Point(pane.ClientSize.Width-72,1);zoom.BringToFront();
-                zoom.Tag="zoom";
+                int index=i;var pane=panes[i];
+                pane.Dock=DockStyle.None;pane.BackColor=Color.White;
+                var zoom=zoomButtons[i]=Button("放大",delegate{expanded=expanded==index?-1:index;SyncPanels();});
+                pane.Controls.Add(zoom);zoom.BringToFront();
                 help.Bind(zoom,()=>expanded==index?"恢复多图布局。":"单独放大此面板，再点还原可恢复布局。");
-                if(i!=0){var title=new Label{Text=new[]{"时域波形","功率谱密度","精密单频测量","数学统计 · 整周期"}[i],AutoSize=true,Location=new Point(9,6),ForeColor=Color.FromArgb(30,64,120),Font=new Font(Font,FontStyle.Bold)};pane.Controls.Add(title);title.BringToFront();}
+                if(i!=0)
+                {
+                    var title=titles[i]=new Label{Text=new[]{"","频谱","单频","统计"}[i],AutoSize=false,
+                        TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(30,64,120),Font=resultBold};
+                    pane.Controls.Add(title);
+                    if(i!=3)
+                    {
+                        title.Cursor=Cursors.Hand;
+                        title.Click+=delegate{Promote(index);};
+                        help.Bind(title,()=>mainPlot==index?"当前主图。":"单击设为主图，并保留缩放范围。");
+                    }
+                }
+                if(i<3)Plot(i).Promote+=delegate{Promote(index);};
+                stack.Controls.Add(pane);
             }
-            canvas.Controls.Add(stack); canvas.Resize+=delegate{SizeStack();};workbench.Controls.Add(canvas);workbench.Controls.Add(rail);
+            foreach(var button in zoomButtons.Concat(new[]{moreColumns,detailButton,refine}))
+            {
+                button.Padding=Padding.Empty;button.MinimumSize=Size.Empty;button.AutoSize=false;
+                button.BringToFront();
+            }
+            stack.Controls.Add(empty);
+            canvas.AutoScroll=false;stack.Dock=DockStyle.Fill;canvas.Controls.Add(stack);
+            stack.Resize+=delegate{SizeStack();};
+            workbench.Controls.Add(canvas);workbench.Controls.Add(rail);
         }
-        int StatisticsHeight(){return Math.Max(105,Math.Min(155,32+26*statistics.Rows.GetRowCount(DataGridViewElementStates.Visible)));}
+        void SetColumns()
+        {
+            foreach(int col in new[]{1,6,7,8})statistics.Columns[col].Visible=detailedStats;
+            moreColumns.Text=detailedStats?"精简指标":"展开指标";
+        }
+        void Promote(int index)
+        {
+            int pos=order.IndexOf(index);
+            if(pos<=0 || expanded>=0)return;
+            order[pos]=order[0];order[0]=index;
+            foreach(int k in order)Plot(k).ClearPointer();
+            SizeStack();
+        }
         void SizeStack()
         {
-            var plots=panes.Take(3).Where(p=>p.Parent==stack).ToArray();
-            int minHeight=expanded>=0?0:panes.Where((p,i)=>(mask&(1<<i))!=0).Sum(p=>p==statisticsPanel?StatisticsHeight()+7:228);
-            int height=Math.Max(minHeight,canvas.ClientSize.Height-6);
-            // Preserve splitter proportions when resizing the window.
-            if(plots.Length>1 && height!=stack.Height && expanded<0)
+            if(placing || panes.Count<4 || stack.Width<=0 || stack.Height<=0)return;
+            placing=true;
+            try
             {
-                int fixedHeight=stack.Controls.OfType<Splitter>().Sum(s=>s.Height);
-                if(statisticsPanel.Parent==stack)fixedHeight+=statisticsPanel.Height;
-                int oldSpace=Math.Max(1,plots.Sum(p=>p.Height-185));
-                int newSpace=Math.Max(0,height-fixedHeight-185*plots.Length);
-                foreach(var plot in plots.Skip(1))
-                    plot.Height=185+(int)((long)(plot.Height-185)*newSpace/oldSpace);
+                int w=stack.ClientSize.Width,h=stack.ClientSize.Height,gap=5;
+                int bar=Font.Height+10,buttonWidth=Font.Height*3;
+                bool table=(mask&8)!=0 && (expanded<0||expanded==3);
+                int rows=statistics.Rows.GetRowCount(DataGridViewElementStates.Visible);
+                int tableHeight=bar+statistics.ColumnHeadersHeight+Math.Min(4,rows)*statistics.RowTemplate.Height+3;
+                if(detailedStats)tableHeight+=SystemInformation.HorizontalScrollBarHeight;
+                int count=expanded<0?order.Count:expanded==3?0:1;
+                if(count==0)tableHeight=h;
+                else tableHeight=Math.Min(tableHeight,Math.Max(bar*3,h*2/5));
+                int space=Math.Max(0,h-(table?tableHeight+gap:0));
+                int large=count<2?space:Math.Max(0,space-Math.Min(space/2,Math.Max(bar*5,space/3))-gap);
+                mainPlot=count==0?-1:expanded>=0?expanded:order[0];
+                empty.Visible=mask==0;
+                for(int i=0;i<4;i++)
+                {
+                    var pane=panes[i];
+                    int pos=i==3?-1:order.IndexOf(i);
+                    bool show=i==3?table:pos>=0 && (expanded<0||expanded==i);
+                    if(!show){pane.Visible=false;continue;}
+                    bool mini=i!=3 && mainPlot!=i;
+                    if(i<3)Plot(i).Thumbnail=mini;
+                    if(i==3)pane.SetBounds(0,h-tableHeight,w,tableHeight);
+                    else if(!mini)pane.SetBounds(0,0,w,large);
+                    else
+                    {
+                        int split=count==3?(w-gap)/2:w;
+                        int left=pos==1?0:split+gap;
+                        pane.SetBounds(left,large+gap,pos==1?split:w-left,Math.Max(1,space-large-gap));
+                    }
+                    pane.Visible=true;
+                    pane.Padding=new Padding(0,i==0?0:bar,0,0);
+                    var zoom=zoomButtons[i];zoom.Text=expanded==i?"还原":"放大";
+                    zoom.SetBounds(pane.Width-buttonWidth-3,2,buttonWidth,bar-4);
+                    if(i==0)continue;
+                    titles[i].SetBounds(8,0,buttonWidth,bar);
+                    var action=i==1?refine:i==2?detailButton:moreColumns;
+                    action.SetBounds(zoom.Left-bar*3-4,2,bar*3,bar-4);
+                    action.Visible=!mini;
+                    if(i==2)
+                    {
+                        toneTable.Width=Math.Min(320*Font.Height/18,pane.Width*2/5);
+                        toneTable.Visible=!mini;
+                    }
+                    if(i!=3)
+                    {
+                        var info=i==1?dataStatus:toneValue;
+                        info.SetBounds(titles[i].Right,0,Math.Max(0,(mini?zoom.Left:action.Left)-titles[i].Right-4),bar);
+                    }
+                }
             }
-            stack.Size=new Size(Math.Max(1,canvas.ClientSize.Width-6),height);
+            finally{placing=false;}
         }
+
         void SyncPanels()
         {
             if(panes.Count==0)return;
@@ -325,6 +441,7 @@ namespace Ni9239
             {
                 int channelIndex=row.Index;
                 bool shown=channelIndex<captureMask.Length && captureMask[channelIndex] && channelSettings[channelIndex].StatsEnabled;
+                if(shown)row.Cells[0].Style.ForeColor=ChannelColor(channelIndex);
                 if(row.Visible==shown)continue;
                 if(!shown && statistics.CurrentRow==row)statistics.CurrentCell=null;
                 row.Visible=shown;
@@ -333,25 +450,12 @@ namespace Ni9239
             for(int i=0;i<channelSettings.Length;i++)if(i<captureMask.Length&&captureMask[i]){
                 var c=channelSettings[i];next|=(c.TimeEnabled?1:0)|(c.PsdEnabled?2:0)|(lockSettings[i].Enabled?4:0)|(c.StatsEnabled?8:0);
             }
-            if(mask==next)return;mask=next;
-            if(expanded>=0&&(mask&(1<<expanded))==0)expanded=-1;
-            canvas.AutoScrollPosition=Point.Empty;stack.SuspendLayout();
-            foreach(var split in stack.Controls.OfType<Splitter>().ToArray())split.Dispose();
-            stack.Controls.Clear();SizeStack();
-            if(mask==0)stack.Controls.Add(empty);
-            int plots=Enumerable.Range(0,3).Count(i=>(mask&(1<<i))!=0);
-            int statsHeight=StatisticsHeight();
-            int plotHeight=(stack.Height-((mask&8)!=0?statsHeight+7:0)+7)/Math.Max(1,plots)-7;
-            bool first=true;
-            for(int i=0;i<4;i++)if((mask&(1<<i))!=0&&(expanded<0||expanded==i))
-            {
-                Control pane=panes[i];pane.Dock=first?DockStyle.Fill:DockStyle.Bottom;
-                pane.MinimumSize=new Size(0,i==3?105:185);
-                if(!first)pane.Height=i==3?statsHeight:plotHeight;
-                foreach(Button button in pane.Controls.OfType<Button>())if((string)button.Tag=="zoom")button.Text=expanded<0?"放大":"还原";
-                if(!first)stack.Controls.Add(new Splitter{Dock=DockStyle.Bottom,Height=7,MinSize=120,MinExtra=185});
-                stack.Controls.Add(pane);first=false;
-            }
+            if(expanded>=0 && (next&(1<<expanded))==0)expanded=-1;
+            order.RemoveAll(i=>(next&(1<<i))==0);
+            for(int i=0;i<3;i++)if((next&(1<<i))!=0 && !order.Contains(i))order.Add(i);
+            mask=next;
+            stack.SuspendLayout();
+            SizeStack();
             stack.ResumeLayout(true);
         }
     }

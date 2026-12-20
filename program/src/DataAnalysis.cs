@@ -14,6 +14,8 @@ namespace Ni9239
         public string Alias, Unit;
         public bool Enabled, TimeEnabled, StatsEnabled, PsdEnabled;
         public double TargetHz, Overlap=.5;
+        // Missing flags in a legacy JSON file preserve its original numeric values.
+        public bool AutoFft, AutoSpacing, AutoOverlap, ExplicitBand;
         public string SpectrumMode="full";
         public bool HasAnalysis { get { return TimeEnabled || StatsEnabled || PsdEnabled; } }
         public string Coupling = "";
@@ -202,7 +204,7 @@ namespace Ni9239
             using (StreamWriter statsWriter = settings.Any(x=>x.StatsEnabled && captured[x.Channel]) ? Csv(statisticsFile):null)
             using (StreamWriter spectrumWriter = spectra.Any(x=>x) ? Csv(spectrumFile):null)
             {
-                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_ac_equivalent_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz");
+                if(statsWriter!=null) statsWriter.WriteLine("channel,selected_samples,cycles,frequency_Hz,cycle_mean,cycle_rms,cycle_stddev,cycle_min,cycle_max,cycle_peak_to_peak,cycle_ac_equivalent_peak,unit,alias,valid,frequency_method,reason,cycle_start_offset_samples,cycle_end_offset_samples,filter,fft_size,resolution_Hz,segments,psd_peak_Hz,psd_min_Hz,psd_max_Hz,statistics_scope,interval_valid,interval_mean,interval_rms,interval_ac_rms,interval_min,interval_max,interval_peak_to_peak,interval_ac_equivalent_peak");
                 if(spectrumWriter!=null) spectrumWriter.WriteLine("channel,frequency_Hz,psd_V2_Hz,psd_dBV2_Hz,alias,unit,psd_unit");
                 for (int c = 0; c < channelCount; c++)
                 {
@@ -241,7 +243,21 @@ namespace Ni9239
                     metric["psdPeakValid"]=metric["frequencyValid"];
                     metric["psdPeakReason"]=metric["frequencyReason"];
                     metric["psdPeakStatus"]=metric["frequencyStatus"];
-                    if(cycles[c]!=null)cycles[c].Report(metric);
+                    if(cycles[c]!=null)
+                    {
+                        var cycle=cycles[c];
+                        cycle.Report(metric);
+                        double ac=Math.Sqrt(Math.Max(0,accumulator.M2/accumulator.Count));
+                        metric["statisticsScope"]=cycle.Cycles>0?"cycle":"interval";
+                        metric["intervalValid"]=true;
+                        metric["intervalMean"]=accumulator.Mean;
+                        metric["intervalRms"]=accumulator.Rms;
+                        metric["intervalAcRms"]=ac;
+                        metric["intervalMin"]=accumulator.Min;
+                        metric["intervalMax"]=accumulator.Max;
+                        metric["intervalPeakToPeak"]=accumulator.Max-accumulator.Min;
+                        metric["intervalAcEquivalentPeak"]=Math.Sqrt(2)*ac;
+                    }
                     else if(enabled[c])
                     {
                         metric["frequencyHz"]=null;metric["frequencyValid"]=false;
@@ -271,7 +287,10 @@ namespace Ni9239
                         DataCsvText(unit),DataCsvText(alias),cycles[c].Cycles>0?"1":"0",cycles[c].Method,
                         DataCsvText(cycles[c].Reason),field("cycleStartOffsetSamples"),field("cycleEndOffsetSamples"),
                         channel.Filter,field("fftSize"),field("resolutionHz"),field("segments"),field("peakFrequencyHz"),
-                        Number(channel.FrequencyMinimum),Number(channel.FrequencyMaximum)}));
+                        Number(channel.FrequencyMinimum),Number(channel.FrequencyMaximum),
+                        (string)row["statisticsScope"],"1",field("intervalMean"),field("intervalRms"),
+                        field("intervalAcRms"),field("intervalMin"),field("intervalMax"),
+                        field("intervalPeakToPeak"),field("intervalAcEquivalentPeak")}));
                 }
             }
             var summary = BaseSummary(session, first, count);
@@ -279,9 +298,9 @@ namespace Ni9239
             summary["processingOrder"] = "shared complete-window coupling and per-channel filter once -> interval selection -> enabled time waveform/statistics/PSD";
             summary["filterPolicy"] = "reads shared processed samples; no second filtering; full-window filter state continuous across blocks; startup transient included when selected";
             summary["spectrumPolicy"] = "Full-record zoom CZT or Welch PSD after channel filtering; periodic Hann; configurable overlap; per-segment mean removed; no zero padding; incomplete final segment excluded";
-            summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv use the full selection; statistics use complete periods only";
+            summary["plotPolicy"] = "bounded min/max envelopes; exported time series, spectrum.csv use the full selection; cycle fields require complete periods; interval fields cover the selection";
             summary["frequencyPolicy"] = "frequencyHz: same-slope crossing regression with optional short sinusoid fit. peakFrequencyHz: independent in-band PSD maximum.";
-            summary["statisticsPolicy"] = "Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. AC equivalent peak = sqrt(2) * RMS after subtracting the whole-cycle mean (cycleStdDev). count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
+            summary["statisticsPolicy"] = "statisticsScope selects cycle or interval. statisticsValid applies to cycle fields. Centered whole cycles, fractional sample weights, population deviation, RMS includes DC. AC equivalent peak = sqrt(2) * RMS after subtracting the whole-cycle mean (cycleStdDev). count and sampleCount describe the selection; offsets are relative to its start, end exclusive.";
             summary["timeSeriesCsvExported"] = options.StoreTimeSeriesCsv;
             summary["enablePolicy"] = "disabled data-analysis channels produce no plots/statistics/spectrum CSV; their shared filter is bypassed";
             result.Summary = summary; result.OutputFiles = new[]{options.StoreTimeSeriesCsv?processedFile:null,settings.Any(x=>x.StatsEnabled && captured[x.Channel])?statisticsFile:null,spectra.Any(x=>x)?spectrumFile:null}.Where(x=>x!=null).ToArray();

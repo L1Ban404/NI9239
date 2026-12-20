@@ -28,6 +28,8 @@ namespace Ni9239
             throw new ArgumentException("搜索半宽单位必须是 Hz 或 ppm。");
         }
         public double SearchHz = .01, SegmentSeconds, TrackingSeconds;
+        public double ManualSegmentSeconds,ManualTrackingSeconds;
+        public bool ExplicitFrequency;
         public bool Diagnose;
         public double Frequency = 10, ReferencePhaseDegrees = 0, Tau = 0;
         public double StartSeconds = 0, EndSeconds = 0, SearchFraction = .1;

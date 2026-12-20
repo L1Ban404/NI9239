@@ -45,12 +45,15 @@ namespace Ni9239
         internal Spectrum(double fs,long count,ChannelProcessingOptions option,int channels)
         {
             rate=fs; samples=count; factor=1; target=option.SpectrumMode=="welch"?option.TargetHz:0;
-            overlap=option.SpectrumMode=="full"?0:option.Overlap;
-            if(option.SpectrumMode=="welch" && !(target>0))throw new ArgumentException("Welch 目标频率间隔必须大于零。");
+            overlap=option.SpectrumMode=="full"?0:option.AutoOverlap ? 0.5 : option.Overlap;
+            bool automatic=option.SpectrumMode=="points"?option.AutoFft:
+                option.SpectrumMode=="welch" && option.AutoSpacing;
+            if(automatic)target=0;
+            if(!automatic && option.SpectrumMode=="welch" && !(target>0))throw new ArgumentException("Welch 目标频率间隔必须大于零。");
             if(!(option.FrequencyMaximum>option.FrequencyMinimum && option.FrequencyMinimum>=0)
                 || !(target>=0 && target<double.PositiveInfinity) || !(overlap>=0 && overlap<=.95))
                 throw new ArgumentException("频段或目标间隔无效，重叠率须为 0–95%。");
-            if(option.SpectrumMode=="points" && option.FftSize>count)target=rate/option.FftSize;
+            if(!automatic && option.SpectrumMode=="points" && option.FftSize>count)target=rate/option.FftSize;
             if(option.SpectrumMode!="full" && option.SpectrumMode!="welch" && option.SpectrumMode!="points")
                 throw new ArgumentException("频谱模式须为 full、welch 或 points。");
             // Retain short records at native rate. Limit total edge loss to 1%.
@@ -60,10 +63,24 @@ namespace Ni9239
             }
             double wanted=option.SpectrumMode=="full"?samples:
                 option.SpectrumMode=="points"?option.FftSize:target>0?Math.Ceiling(rate/target):samples;
+            if(automatic)
+            {
+                // Aim for eight Hann windows. Keep enough samples per segment
+                // for at least one positive frequency in the requested band.
+                double bins=Math.Ceiling(rate/(option.FrequencyMaximum-option.FrequencyMinimum));
+                double requested=Math.Floor(samples/(1+7*(1-overlap)));
+                wanted=Math.Min(samples,Math.Max(64,Math.Max(bins,requested)));
+                if(wanted>64 && wanted<samples)
+                {
+                    double radix=Math.Pow(2,Math.Round(Math.Log(wanted,2)));
+                    if(radix>=bins && radix<=samples)wanted=radix;
+                }
+            }
             // Include output arrays for concurrent channels and transient Bluestein scratch.
             long budget=BandSpectrum.Budget;
             long limit=Math.Min(1L<<26,budget/256);
-            if(Math.Min(samples,Math.Max(64,wanted))>limit)
+            if(automatic)wanted=Math.Min(wanted,limit);
+            if(limit<64 || Math.Min(samples,Math.Max(64,wanted))>limit)
                 throw new ArgumentException("频谱内存预算不足。请缩小频段或选择 Welch，目标间隔至少 "+(rate/Math.Max(1,limit)).ToString("G6")+" Hz。");
             Size=(int)Math.Min(samples,Math.Max(64,wanted));
             welch=new StreamingWelch(rate,Size,overlap);

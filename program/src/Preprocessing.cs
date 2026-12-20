@@ -45,7 +45,8 @@ namespace Ni9239
                     throw new ArgumentException("通道处理配置必须使用有效且不重复的通道编号。");
                 seen[source.Channel] = true;
                 settings[source.Channel] = new ChannelProcessingOptions {
-                    Channel = source.Channel, Enabled = source.Enabled, TimeEnabled = source.TimeEnabled, StatsEnabled = source.StatsEnabled, PsdEnabled = source.PsdEnabled, TargetHz = source.TargetHz, Overlap = source.Overlap, SpectrumMode = source.SpectrumMode, Alias = ChannelMetadata.NormalizeAlias(source.Alias, source.Channel), Unit = ChannelMetadata.NormalizeUnit(source.Unit),
+                    Channel = source.Channel, Enabled = source.Enabled, TimeEnabled = source.TimeEnabled, StatsEnabled = source.StatsEnabled, PsdEnabled = source.PsdEnabled, AutoFft=source.AutoFft, AutoOverlap=source.AutoOverlap, AutoSpacing=source.AutoSpacing, ExplicitBand=source.ExplicitBand,
+                    TargetHz = source.TargetHz, Overlap = source.Overlap, SpectrumMode = source.SpectrumMode, Alias = ChannelMetadata.NormalizeAlias(source.Alias, source.Channel), Unit = ChannelMetadata.NormalizeUnit(source.Unit),
                     Coupling = SessionIO.NormalizeCoupling(String.IsNullOrWhiteSpace(source.Coupling) ? fallback : source.Coupling),
                     Filter = (source.Filter ?? "none").Trim().ToLowerInvariant(),
                     Cutoff = source.Cutoff, HighCutoff = source.HighCutoff, NotchQ = source.NotchQ, FftSize = source.FftSize,
